@@ -732,6 +732,10 @@ function CutThroughPage({ connected }) {
   const seqBin = ct.settings.seqBin;
   const binChoices = bins.includes(seqBin) || !seqBin ? bins : [seqBin, ...bins];
   const audioChoice = day && day.audioSource === 'camera' ? (day.mics[0] || {}).angle || '' : '';
+  // Prep again keeps a camera-audio pick only when it was a pick (there were WAVs to choose
+  // instead); camera audio that was the no-WAVs fallback is redone fresh, so WAVs added or
+  // angles renamed since are found (WSSS 2026-11-30: a stale "Angle 1" stopped Prep).
+  const prepAgainAudio = day && day.wavMics > 0 ? audioChoice : '';
   const slateRun = ct.slateInfo && ct.slateInfo.running;
   const transcribed = steps.transcribe.status === 'done';
   const planForm_ = { roles, sliderShows, direction: directionDraft, delivery: soloDefault };
@@ -862,7 +866,7 @@ function CutThroughPage({ connected }) {
         open={open} onToggle={day ? toggle('prep', open) : null}
         actions={!running && (
           <button type="button" className={btn('prep')} disabled={busy || Boolean(needs.prep)} title={needs.prep || ''}
-            onClick={() => call('prep', () => api.runPrep({ audioAngle: audioChoice }))}>{st.status === 'pending' ? 'Prep' : 'Prep again'}</button>
+            onClick={() => call('prep', () => api.runPrep({ audioAngle: prepAgainAudio }))}>{st.status === 'pending' ? 'Prep' : 'Prep again'}</button>
         )}
         menu={r.items} progress={running ? ctStepProgress(st, now) : null} errors={errs('prep')} report={r.el}>
         {day && (

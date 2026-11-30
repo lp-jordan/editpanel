@@ -176,6 +176,11 @@ def pick_audio(day: dict, audio_angle: str = None) -> None:
     day["camera_audio_angles"] = sorted({c["angle"] for c in cams}, key=lambda a: (len(a), a))
     day["audio_source"] = "wav"
     day["wav_mics"] = len(day["mics"])
+    if audio_angle and audio_angle not in day["camera_audio_angles"]:
+        # a pick from an earlier prep that no longer fits (angle renamed, or it has no sound now):
+        # fall back to the default instead of stopping (WSSS 2026-11-30: "Angle 1" → "Camera 1")
+        day["audio_angle_ignored"] = audio_angle
+        audio_angle = None
     if not day["mics"] or audio_angle:
         want = audio_angle or ("Camera 1" if "Camera 1" in day["camera_audio_angles"] else
                                (day["camera_audio_angles"] or [None])[0])
@@ -214,6 +219,9 @@ def main() -> None:
     day = describe(open(src, encoding="utf-8").read(), orig.GetName())
     day.update({"label": LABEL, "project": project.GetName()})
     pick_audio(day, AUDIO_ANGLE)
+    if day.get("audio_angle_ignored"):
+        say(f"   Audio pick {day['audio_angle_ignored']!r} has no camera audio in this multicam "
+            f"(angles with audio: {day['camera_audio_angles']}) — using the default instead")
     out = os.path.join(OUT_DIR, f"day_{LABEL}.json")
     json.dump(day, open(out, "w", encoding="utf-8"), indent=1)
     say(f"Multicam '{day['multicam']}': {day['length_sec'] / 60:.1f} min at {day['fps']:.3f} fps; "
