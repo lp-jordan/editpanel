@@ -89,7 +89,7 @@ function CtProgress({ text, startedAt, pct, eta, now }) {
 function ctStepProgress(st, now, eta) {
   const p = st.progress || {};
   const pct = p.bar != null ? p.bar : p.overall;
-  const text = p.phase || (p.angle ? `${p.angle} · mic ${p.mic}/${p.mics} · ${(p.doneMin || 0).toFixed(1)}/${(p.totalMin || 0).toFixed(1)} min` : 'Starting');
+  const text = p.phase || (p.angle ? `${p.angle} · audio ${p.mic}/${p.mics} · ${(p.doneMin || 0).toFixed(1)}/${(p.totalMin || 0).toFixed(1)} min` : 'Starting');
   return <CtProgress text={text} startedAt={p.phaseAt || st.startedAt} pct={pct == null ? null : pct} eta={eta} now={now} />;
 }
 
@@ -880,7 +880,7 @@ function CutThroughPage({ connected }) {
                 {sortedAngles.map((a) => (
                   <div key={a} className={`ct-angle${oddAngle(a) ? ' is-odd' : ''}`}>
                     <span className="ct-angle-name">{a}</span>
-                    {micAngles.includes(a) ? <span className="dim">Close-up · mic</span> : (
+                    {micAngles.includes(a) ? <span className="dim">Close-up · own audio</span> : (
                       <select className="settings-input ct-select" value={roles[a] || 'other'} disabled={stepRunning} aria-label={`${a} role`}
                         onChange={(e) => setRolesDraft({ ...rolesDraft, [a]: e.target.value })}>
                         <option value="wide">Wide</option>
@@ -914,8 +914,8 @@ function CutThroughPage({ connected }) {
               {!narr && (day.cameraAudioAngles.length > 0 || day.wavMics > 0) && (
                 <select className="settings-input ct-audio" value={audioChoice} disabled={busy || !connected} aria-label="Audio source"
                   onChange={(e) => call('prep', () => api.runPrep({ audioAngle: e.target.value }))}>
-                  {day.wavMics > 0 && <option value="">Mic WAVs</option>}
-                  {day.cameraAudioAngles.map((a) => <option key={a} value={a}>{a} camera audio</option>)}
+                  {day.wavMics > 0 && <option value="">Audio files</option>}
+                  {day.cameraAudioAngles.map((a) => <option key={a} value={a}>{a} audio</option>)}
                 </select>
               )}
               <div className="ct-mics">
@@ -923,7 +923,7 @@ function CutThroughPage({ connected }) {
                   <div key={i} className="ct-mic">
                     <span className="ct-mic-name" title={m.name}>{m.name}</span>
                     <span className="dim ct-mic-range">{m.fromMin.toFixed(1)}–{m.toMin.toFixed(1)} min</span>
-                    <span className="dim">{m.angle}{m.camera && day.audioSource !== 'camera' ? ' · camera audio' : ''}</span>
+                    <span className="dim">{m.angle}{m.camera && day.audioSource !== 'camera' ? ' · camera' : ''}</span>
                     {!m.found && <span className="tag danger">File missing</span>}
                   </div>
                 ))}

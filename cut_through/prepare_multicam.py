@@ -186,7 +186,8 @@ def pick_audio(day: dict, audio_angle: str = None) -> None:
                                (day["camera_audio_angles"] or [None])[0])
         picked = [c for c in cams if c["angle"] == want]
         if not picked:
-            raise RuntimeError(f"No mic WAVs, and no camera audio on {want or 'any angle'}")
+            raise RuntimeError(f"No audio found in the multicam" + (f" (nothing on {want})" if want else "")
+                               + " — put the talk's audio (camera, ATEM, recorder or mixer) on an angle and Prep again")
         day["mics"], day["audio_source"] = picked, "camera"
 
 
@@ -234,7 +235,7 @@ def main() -> None:
         say(f"   {'camera clip' if m.get('camera') else 'audio clip'} {m['name']} under {m['angle']}: multicam {m['from_sec'] / 60:.1f}–{m['to_sec'] / 60:.1f} min, "
             f"file 0:00 at {m['file_zero_sec']:+.2f}s; file {'found' if ok_file else 'NOT FOUND'}")
     if day["audio_source"] == "camera":
-        say(f"   no mic WAVs used — camera audio (track 1) of {day['mics'][0]['angle']}, {len(day['mics'])} clip(s); "
+        say(f"   audio: {day['mics'][0]['angle']}'s own audio (track 1), {len(day['mics'])} clip(s); "
             f"other angles with audio: {[a for a in day['camera_audio_angles'] if a != day['mics'][0]['angle']]}")
     say(f"Saved {out}")
 

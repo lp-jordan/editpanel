@@ -285,7 +285,7 @@ def main() -> None:
         say(f"Joined timeline {spec['timeline']} deleted: {gone}")
     elif not KEEP_JOINED:
         say(f"Joined timeline {spec['timeline']} kept (not every split was clean)")
-    say("\nOpen the split timelines and check the first and last cut and that the mics line up.")
+    say("\nOpen the split timelines and check the first and last cut and that the audio lines up.")
 
 
 try:

@@ -318,7 +318,7 @@ def main(argv=None) -> list:
         if found:
             resources = resources.replace(block, fixed)
             angle_wavs.update(found)
-            print("  mic WAVs placed in the multicam (cut as plain clips): " +
+            print("  audio files placed in the multicam (cut as plain clips): " +
                   ", ".join(f"{ws[0][1]} under {a} at +{float(ws[0][2]):.3f}s"
                             + (f" (+{len(ws) - 1} more take(s))" if len(ws) > 1 else "")
                             for a, ws in sorted(angle_wavs.items())))
@@ -453,7 +453,7 @@ def main(argv=None) -> list:
                         lines.append("                            </spine>")
                         continue
                     if not angle:
-                        raise SystemExit(f"no mic angle given for {role!r} (add {role}=\"Camera N\")")
+                        raise SystemExit(f"no audio angle given for {role!r} (add {role}=\"Camera N\")")
                     lines.append(f'                            <spine lane="{-lane}" offset="{src_t(first["in"])}">')
                     pos = 0
                     for s, e, r0, on, gain in clips:
@@ -509,7 +509,7 @@ def main(argv=None) -> list:
         print(f"  {name}: frames {base}-{base + total}, {summary}, {float(total * FD) / 60:.1f} min")
         base += total
     if LAST_MIC_CLIPS or LAST_MIC_UNCOVERED:
-        print("  mic clips written: " + ", ".join(f"{n} {c}" for n, c in sorted(LAST_MIC_CLIPS.items()))
+        print("  audio clips written: " + ", ".join(f"{n} {c}" for n, c in sorted(LAST_MIC_CLIPS.items()))
               + (f"; ⚠ {LAST_MIC_UNCOVERED} mic frame(s) no WAV take covers (left silent)" if LAST_MIC_UNCOVERED else ""))
     # the mic WAVs aren't in the file any more: drop their assets so the import doesn't look for them
     for ref in wav_assets:
@@ -520,7 +520,7 @@ def main(argv=None) -> list:
     mpath = out_path.rsplit(".", 1)[0] + "_mics.json"
     json.dump({"timeline": joined, "pieces": LAST_MIC_PIECES}, open(mpath, "w", encoding="utf-8"), indent=0)
     if LAST_MIC_PIECES:
-        print(f"{mpath}: {len(LAST_MIC_PIECES)} mic piece(s) for the import to append")
+        print(f"{mpath}: {len(LAST_MIC_PIECES)} audio piece(s) for the import to append")
     out += project(joined, body, base)
     rpath = out_path.rsplit(".", 1)[0] + "_ranges.json"
     json.dump({"timeline": joined, "videos": ranges}, open(rpath, "w", encoding="utf-8"), indent=1)

@@ -296,7 +296,7 @@ def fix_mic_tracks(project: Any, tl: Any, want: dict) -> None:
                 else:
                     failed += 1
     if moved or failed:
-        say(f"    mic clips moved to their person's track: {moved}" + (f" (✗ {failed} could not move)" if failed else ""))
+        say(f"    audio clips moved to their person's track: {moved}" + (f" (✗ {failed} could not move)" if failed else ""))
 
 
 def append_mics(project: Any, mp: Any, tl: Any, pieces: list) -> None:
@@ -314,14 +314,14 @@ def append_mics(project: Any, mp: Any, tl: Any, pieces: list) -> None:
             by_path[fp] = c
     missing = sorted(need - set(by_path))
     if missing:
-        say(f"    ✗ {len(missing)} mic WAV(s) not in the media pool, e.g. {missing[0]} — their pieces stay silent")
+        say(f"    ✗ {len(missing)} audio file(s) not in the media pool, e.g. {missing[0]} — their pieces stay silent")
         globals()["CHECK_OK"] = False
     project.SetCurrentTimeline(tl)
     t0 = int(tl.GetStartFrame())
     top = max(p["track"] for p in pieces)
     while int(tl.GetTrackCount("audio") or 0) < top:
         if not _safe(lambda: tl.AddTrack("audio", "mono"), False):
-            raise RuntimeError(f"couldn't add audio track A{int(tl.GetTrackCount('audio') or 0) + 1} for the mics")
+            raise RuntimeError(f"couldn't add audio track A{int(tl.GetTrackCount('audio') or 0) + 1} for the audio clips")
     todo = [p for p in pieces if _norm(p["path"]) in by_path]
 
     def info(p):
@@ -341,7 +341,7 @@ def append_mics(project: Any, mp: Any, tl: Any, pieces: list) -> None:
 
     placed, failed, retried = [], [], 0
     for i in range(0, len(todo), APPEND_BATCH):
-        phase(f"Adding mic clips {i}/{len(todo)}")
+        phase(f"Adding audio clips {i}/{len(todo)}")
         res = place(todo[i:i + APPEND_BATCH])
         placed += [(p, it) for p, it in res if it]
         for p, it in res:
@@ -350,12 +350,12 @@ def append_mics(project: Any, mp: Any, tl: Any, pieces: list) -> None:
             retried += 1                                   # one at a time: one bad piece can sink a batch
             one = place([p])[0]
             (placed.append(one) if one[1] else failed.append(p))
-    phase("Setting closed mics and quieter backchannels")
+    phase("Muting unused audio and quieting backchannels")
     muted = sum(1 for p, it in placed if not p["on"] and _safe(lambda: it.SetClipEnabled(False), False))
     vol = sum(1 for p, it in placed if p.get("gain") is not None
               and _safe(lambda: it.SetProperty("AudioVolume", float(p["gain"])), False))
     off = [(p, it) for p, it in placed if _safe(lambda: it.GetDuration()) != p["len"]]
-    say(f"    mic clips appended: {len(placed)}/{len(pieces)} in {time.time() - t1:.1f}s"
+    say(f"    audio clips appended: {len(placed)}/{len(pieces)} in {time.time() - t1:.1f}s"
         + (f" ({retried} retried one at a time)" if retried else "")
         + f"; closed {muted}/{sum(1 for p in pieces if not p['on'])}"
         + f"; volume {vol}/{sum(1 for p in pieces if p.get('gain') is not None)}"
@@ -363,7 +363,7 @@ def append_mics(project: Any, mp: Any, tl: Any, pieces: list) -> None:
            if off else ""))
     if failed:
         p = failed[0]
-        say(f"    ✗ {len(failed)} mic piece(s) Resolve wouldn't place, e.g. {p['file']} in {p['in']} +{p['len']} "
+        say(f"    ✗ {len(failed)} audio piece(s) Resolve wouldn't place, e.g. {p['file']} in {p['in']} +{p['len']} "
             f"at {p['rec']} on A{p['track']}")
         globals()["CHECK_OK"] = False
 
@@ -410,7 +410,7 @@ def self_check(project: Any, tl: Any) -> bool:
         ok &= not silent or camera_lane
         secs = (_safe(lambda: used.GetDuration(), 0) or 0) / max(1.0, float(_safe(lambda: tl.GetSetting("timelineFrameRate"), 24) or 24))
         say(f"    check A{k} ({clip_label(used)}, longest {secs:.1f} s clip): {lufs} LUFS "
-            + ("— camera lane on a mic day, not checked" if camera_lane else
+            + ("— camera lane on a separate-audio day, not checked" if camera_lane else
                '✗ silent' if silent else '✓' if lufs is not None else '(not measured)'))
     return ok
 
@@ -523,9 +523,9 @@ def main() -> None:
         mpath = os.path.join(OUT_DIR, MIC_PIECES)
         pieces = json.load(open(mpath, encoding="utf-8")).get("pieces") or [] if os.path.exists(mpath) else None
         if pieces is None:
-            raise RuntimeError(f"{mpath} not found (the mic pieces to add)")
+            raise RuntimeError(f"{mpath} not found (the audio pieces to add)")
         joined = tl or new[0]
-        say(f"Adding {len(pieces)} mic clip(s) to '{joined.GetName()}' through the API")
+        say(f"Adding {len(pieces)} audio clip(s) to '{joined.GetName()}' through the API")
         append_mics(project, mp, joined, pieces)
     after = multicams(mp, name)
     say(f"After: {len(after)} multicam(s) named {name!r} (+{len(after) - len(before)} copies for {len(new)} timeline(s))")
@@ -568,8 +568,8 @@ def main() -> None:
                 for x in _safe(lambda: t.GetItemListInTrack("audio", k), []) or []:
                     got[clip_label(x)] = got.get(clip_label(x), 0) + 1
             short = {n: (got.get(n, 0), c) for n, c in MIC_CLIPS.items() if got.get(n, 0) < c}
-            say("    check mic clips: " + ("✓ all " + ", ".join(f"{n} {c}" for n, c in sorted(MIC_CLIPS.items())) + " arrived"
-                if not short else "✗ Resolve dropped mic clips: "
+            say("    check audio clips: " + ("✓ all " + ", ".join(f"{n} {c}" for n, c in sorted(MIC_CLIPS.items())) + " arrived"
+                if not short else "✗ Resolve dropped audio clips: "
                 + ", ".join(f"{n} {g} of {c}" for n, (g, c) in sorted(short.items()))))
             if short:
                 globals()["CHECK_OK"] = False
@@ -620,7 +620,7 @@ def main() -> None:
             moved = sum(1 for c in tl_items if where.get(c.GetUniqueId()) == ORIG_BIN)
             say(f"Raw timelines moved with it: {moved}/{len(pick)}"
                 + ("" if len(tl_items) == len(pick) else f" (only {len(tl_items)} found in the media pool)"))
-    say(f"\nOpen the new timeline(s) and check angles + mics.")
+    say(f"\nOpen the new timeline(s) and check angles + audio.")
 
 
 try:

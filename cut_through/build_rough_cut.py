@@ -141,7 +141,7 @@ def main() -> None:
         if other["multicam"] != name:
             raise RuntimeError(f"Every video must come from {name!r}; one plan is for {other['multicam']!r}")
         if list(other["mics"]) != list(plan["mics"]):
-            raise RuntimeError(f"Videos have different mic tracks ({list(plan['mics'])} vs {list(other['mics'])}) — plan them again")
+            raise RuntimeError(f"Videos have different audio tracks ({list(plan['mics'])} vs {list(other['mics'])}) — plan them again")
         for k, v in (other.get("mic_angles") or {}).items():
             MICS.setdefault(k, v)
     missing = [role for role in plan["mics"] if role not in MICS]
@@ -193,12 +193,12 @@ def main() -> None:
     if not wavs and any((pl.get("audio") or {}).get("source") == "wav" for pl in plans):
         # the plans were cut from mic WAVs but this multicam has none: it's the copy an earlier
         # cut-through left (its angles carry no WAVs) — cutting from it would use camera audio
-        raise RuntimeError(f"{name!r} has no mic WAVs but the plans use them — it's probably the copy from an "
+        raise RuntimeError(f"{name!r} has no separate audio files but the plans use them — it's probably the copy from an "
                            f"earlier cut-through. Delete it, move {name}_original out of 'MC ORIGINAL' and rename it "
                            f"{name!r}, then build again")
-    say("1b. Mic WAVs in the multicam: " + (", ".join(f"{n} under {a}" + (f" ({k} takes)" if k > 1 else "")
+    say("1b. Audio files in the multicam: " + (", ".join(f"{n} under {a}" + (f" ({k} takes)" if k > 1 else "")
                                                      for n, (_, a, _, k) in sorted(wavs.items()))
-                                           or "none (mics are in the camera files)"))
+                                           or "none (the audio is in the camera files)"))
 
     # 2. the joined timeline, built on that description
     phase("Writing the edit as a timeline file")
@@ -214,9 +214,9 @@ def main() -> None:
         f"({time.time() - t1:.1f}s)")
     mic_clips = getattr(mk, "LAST_MIC_CLIPS", None) or {}
     if mic_clips:
-        say("   mic clips written: " + ", ".join(f"{n} {c}" for n, c in sorted(mic_clips.items())))
+        say("   audio clips written: " + ", ".join(f"{n} {c}" for n, c in sorted(mic_clips.items())))
     if getattr(mk, "LAST_MIC_UNCOVERED", 0):
-        say(f"   ⚠ {mk.LAST_MIC_UNCOVERED} mic frame(s) inside the cuts have no WAV take under them (left silent)")
+        say(f"   ⚠ {mk.LAST_MIC_UNCOVERED} audio frame(s) inside the cuts have no audio under them (left silent)")
 
     # 3. import → one copy (primary); original archived
     phase("Importing into Resolve")
