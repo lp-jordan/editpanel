@@ -3691,6 +3691,14 @@ button.status-bar-chip-btn:disabled {
   font-variant-numeric: tabular-nums;
 }
 
+.comment-pull-timeline.is-done {
+  opacity: 0.45;
+}
+
+.comment-pull-timeline.is-done:hover {
+  opacity: 0.75;
+}
+
 .comment-pull-progress {
   flex-basis: 100%;
   display: flex;

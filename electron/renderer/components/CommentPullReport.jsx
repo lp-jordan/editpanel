@@ -111,6 +111,18 @@ function orderedTimelines(list) {
   return [...list].sort((a, b) => _nameCollator.compare(a.timelineName || '', b.timelineName || ''));
 }
 
+// True when a timeline has comments to mark done and every one of them is done.
+function isTimelineDone(t, completionState) {
+  let total = 0;
+  for (const c of [...(t.placed || []), ...(t.kept || [])]) {
+    if (!c?.commentId || typeof c.frame !== 'number') continue;
+    total += 1;
+    const st = completionState[c.commentId];
+    if (st !== 'completed' && st !== 'completing') return false;
+  }
+  return total > 0;
+}
+
 // Record timecode for a marker. Prefer the exact marker frame (0-relative to
 // the timeline start) and fall back to the comment's timestamp.
 function recordSeconds(rec, fps) {
@@ -583,6 +595,7 @@ function CommentPullReport({ jobId, run, onClose, resolveProject, resolveConnect
               <div className="comment-pull-timelines">
                 {orderedTimelines(timelineItems).map(t => {
                   const isOpen = !!expanded[t.timelineUid];
+                  const isDone = isTimelineDone(t, completionState);
                   const totalThis = (t.placed?.length || 0) + (t.kept?.length || 0) + (t.removed?.length || 0) + (t.skipped?.length || 0);
                   const headParts = countParts({
                     placed:  t.placed?.length  || 0,
@@ -591,7 +604,7 @@ function CommentPullReport({ jobId, run, onClose, resolveProject, resolveConnect
                     skipped: t.skipped?.length || 0,
                   }, false);
                   return (
-                    <div key={t.timelineUid} className={`comment-pull-timeline${isOpen ? ' open' : ''}`}>
+                    <div key={t.timelineUid} className={`comment-pull-timeline${isOpen ? ' open' : ''}${isDone ? ' is-done' : ''}`}>
                       <button
                         className="comment-pull-timeline-head"
                         onClick={() => toggle(t.timelineUid)}
