@@ -14,6 +14,10 @@ Resolve's Py3 console.
       The In/Out marked on that multicam in Resolve's source viewer (working
       bins first, then the archive bins).
 
+  ct_marker_spans  {name}  → {spans [{frame, duration, name, note, color}], bin, multicams}
+      Every duration marker on that multicam clip (markers longer than one frame;
+      point markers are ignored): each is one video to cut, named by the marker.
+
   ct_read_timeline  {name}  → {name, fps, track, pieces, start_frame, start_tc}
   ct_set_markers  {name, tag, markers [{frame, color, name, note}]}  → {removed, placed, failed}
       Cut-through Check: read a built rough cut back; replace its Check markers.
@@ -227,6 +231,46 @@ def handle_ct_mark_in_out(payload: Dict[str, Any], log_func=None) -> Dict[str, A
         raise RuntimeError("No project open in Resolve")
     name = str(payload.get("name") or "")
     out = mark_in_out(rh.project.GetMediaPool().GetRootFolder(), name)
+    if not out["multicams"]:
+        raise RuntimeError(f"No multicam named {name!r}")
+    return out
+
+
+def marker_spans(root: Any, name: str) -> Dict[str, Any]:
+    """Duration markers on the multicam clip (source viewer), as Resolve returns them: frame =
+    the marker's frame id, duration in frames. The first multicam of that name that has any wins
+    (working bins first, then the archive bins); the page converts to multicam frames."""
+    found = [(path, clip) for path, clip in _walk_all(root, [])
+             if _safe(lambda: clip.GetName()) == name
+             and "multicam" in str(_safe(lambda: clip.GetClipProperty("Type"), "")).lower()]
+    archive = ct_common.load().ARCHIVE_BINS
+    found.sort(key=lambda pc: any(p in archive for p in pc[0]))
+    for path, clip in found:
+        marks = _safe(lambda: clip.GetMarkers(), {}) or {}
+        spans = []
+        for frame, m in marks.items():
+            m = m or {}
+            try:
+                dur = int(round(float(m.get("duration") or 0)))
+                at = int(round(float(frame)))
+            except (TypeError, ValueError):
+                continue
+            if dur > 1:
+                spans.append({"frame": at, "duration": dur, "name": str(m.get("name") or ""),
+                              "note": str(m.get("note") or ""), "color": str(m.get("color") or "")})
+        if spans:
+            spans.sort(key=lambda x: x["frame"])
+            return {"spans": spans, "bin": " / ".join(path), "multicams": len(found)}
+    return {"spans": [], "bin": None, "multicams": len(found)}
+
+
+def handle_ct_marker_spans(payload: Dict[str, Any], log_func=None) -> Dict[str, Any]:
+    from .. import resolve_helper as rh
+
+    if not rh.project:
+        raise RuntimeError("No project open in Resolve")
+    name = str(payload.get("name") or "")
+    out = marker_spans(rh.project.GetMediaPool().GetRootFolder(), name)
     if not out["multicams"]:
         raise RuntimeError(f"No multicam named {name!r}")
     return out

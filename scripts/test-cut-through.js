@@ -1038,6 +1038,7 @@ sys.stdout.write(json.dumps(res))`;
         proc.stdin.end(JSON.stringify(payload));
       });
     }
+    if (payload.cmd === 'ct_marker_spans') return Promise.resolve({ data: globalThis.FAKE_SPANS || { spans: [], bin: null, multicams: 1 } });
     if (payload.cmd === 'ct_mark_in_out') return Promise.resolve({ data: globalThis.FAKE_MARKS || { in: null, out: null, bin: null, multicams: 1 } });
     if (payload.cmd === 'list_timelines') {
       return Promise.resolve({ data: { timelines: [{ name: 'Solo2 rough cut' }, { name: 'Solo2 rough cut 2' }, { name: 'Other' }] } });
@@ -1235,6 +1236,13 @@ const vlib = require('../electron/workers/cut_through_videos');
   const j = vlib.findVideos({ day, words, notes, offsetSec: off.offsetSec, label: 'Day', joins: [[v[0].from, v[1].to]] });
   assert.deepStrictEqual(j.map((x) => [x.name, Boolean(x.joined)]), [['A1 (1)', true], ['A1 (2)', false]], JSON.stringify(j.map((x) => x.name)));
   assert.ok(j[0].to === v[1].to && !j[0].flags.some((f) => /^Notes say/.test(f)), JSON.stringify(j[0]));
+  // marker spans: only the marked ranges are videos, named by the marker (a slate code inside doesn't split or rename)
+  const mid = Math.round((v[1].from + v[1].to) / 2);
+  const sp = vlib.findVideos({ day, words, notes, offsetSec: off.offsetSec, label: 'Day',
+    spans: [{ from: v[1].from + 24, to: mid, name: 'Keynote: Smith' }, { from: mid, to: v[1].to, name: '' }] });
+  assert.deepStrictEqual(sp.map((x) => [x.name, x.from, x.to, Boolean(x.fromMarker)]),
+    [['Keynote Smith', v[1].from + 24, mid, true], [v[1].code || 'Day video 2', mid, v[1].to, true]], JSON.stringify(sp.map((x) => [x.name, x.from, x.to])));
+  assert.ok(sp[0].id.endsWith('_Keynote_Smith') && !sp[0].flags.includes('No J-code'), JSON.stringify(sp[0]));
   // "starts at H6": a project shot over several days, only that day from H6 on
   const dayM = { frame_sec: [1, 24], tc_start_sec: 36000, length_sec: 1300, recordings: [{ from_sec: 0, to_sec: 600 }, { from_sec: 700, to_sec: 1200 }] };
   const N = (timestamp, code, note = '') => ({ timestamp, code, note });
@@ -1517,6 +1525,21 @@ async function videosEndToEnd({ w, getPrefs, setPrefs }) {
   assert.strictEqual(snap.slateBox, null);
   const slateLib = require('../electron/workers/cut_through_slate');
   assert.deepStrictEqual(slateLib.cleanBox({ x: -1, y: 0.4, w: 0.3, h: 0.2 }), { x: 0, y: 0.4, w: 0.3, h: 0.2, ocrMargin: [0.03, 0.06] });
+  // marker spans from Resolve: none → a clear error; then only the marked range, named by its marker; Split by slate brings the day back
+  globalThis.FAKE_SPANS = null;
+  await assert.rejects(c2.findFromMarkers(), /No duration markers/);
+  const all = snap.videos.videos.length;
+  const t0 = snap.videos.videos[0];
+  globalThis.FAKE_SPANS = { spans: [{ frame: t0.from + 10, duration: 200, name: 'Talk A', note: '', color: 'Blue' }], bin: 'MC', multicams: 1 };
+  snap = await c2.findFromMarkers();
+  assert.deepStrictEqual(snap.videos.videos.map((v) => [v.name, v.from, v.to]), [['Talk A', t0.from + 10, t0.from + 210]], JSON.stringify(snap.videos.videos));
+  assert.strictEqual(snap.videos.markerSpans.length, 1);
+  snap = await c2.findVideos({});                       // Find again (the queue) keeps the spans
+  assert.deepStrictEqual(snap.videos.videos.map((v) => v.name), ['Talk A']);
+  snap = await c2.findWithoutMarkers();
+  assert.ok(snap.videos.videos.length >= all && !snap.videos.markerSpans.length && !snap.videos.videos.some((v) => v.fromMarker),
+    JSON.stringify(snap.videos.videos.map((v) => v.name)));
+  globalThis.FAKE_SPANS = null;
   console.log('✓ videos end to end: slate J-codes → A1 / S1 (restart) / B2 → plan now (solo keeps both mic tracks, gap cut) → build PLAN_FILES → batch priced, sent, survives a restart, canceled, collected at half price, failed one re-sent; Join keeps the slate read');
 }
 

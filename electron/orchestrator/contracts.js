@@ -74,6 +74,7 @@ const COMMAND_OWNER = Object.freeze({
   ct_list_multicams: WORKERS.resolve,
   ct_run_step: WORKERS.resolve,
   ct_mark_in_out: WORKERS.resolve,
+  ct_marker_spans: WORKERS.resolve,
   ct_read_timeline: WORKERS.resolve,   // Cut-through Check and Compare: read a built rough cut
   ct_set_markers: WORKERS.resolve,     // Cut-through Check: replace its markers
   ct_render_audio: WORKERS.resolve,    // Cut-through Score: audio-only renders of timelines
@@ -168,6 +169,7 @@ const COMMAND_SCHEMAS = Object.freeze({
   ct_list_multicams: { required: [] },
   ct_run_step: { required: ['pipeline_dir', 'script'], types: { pipeline_dir: 'string', script: 'string' } },
   ct_mark_in_out: { required: ['name'], types: { name: 'string' } },
+  ct_marker_spans: { required: ['name'], types: { name: 'string' } },
   ct_read_timeline: { required: ['name'], types: { name: 'string' } },
   ct_set_markers: { required: ['name', 'markers'], types: { name: 'string' } },
   ct_render_audio: { required: [], types: { action: 'string', target_dir: 'string' } },

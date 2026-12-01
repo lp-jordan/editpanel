@@ -1852,7 +1852,7 @@ function createCutThrough(opts) {
    * a pause and to tell solo from conversation). offsetSec: '' = work it out from the slate.
    * Earlier choices (tick, type, name) and plans stay with a video that comes back unchanged.
    */
-  async function findVideos({ offsetSec, firstCode, again = null, marks: newMarks = null } = {}) {
+  async function findVideos({ offsetSec, firstCode, again = null, marks: newMarks = null, spans: newSpans } = {}) {
     if (s.busy) throw new Error(`${s.busy} is still running`);
     if (isNarration(s.day)) throw new Error('Narration splits by chapter: load the manuscript instead');
     needRunFolder();
@@ -1901,7 +1901,9 @@ function createCutThrough(opts) {
     const reads = again ? (again.slateCodes || null) : ((slateReads() || {}).reads || null);
     const joins = (s.videos && Array.isArray(s.videos.joins)) ? s.videos.joins : [];
     const marks = newMarks || ((s.videos && Array.isArray(s.videos.marks)) ? s.videos.marks : []);
-    const found = videosLib.findVideos({ day: s.day, words, notes, offsetSec: used, label: s.label, firstCode: first, reads, joins, marks });
+    // marker spans: undefined = keep the saved ones, null = back to slate / recordings
+    const spans = newSpans === null ? [] : (newSpans || (s.videos && Array.isArray(s.videos.markerSpans) ? s.videos.markerSpans : []));
+    const found = videosLib.findVideos({ day: s.day, words, notes, offsetSec: used, label: s.label, firstCode: first, reads, joins, marks, spans });
     const before = (s.videos && s.videos.videos) || [];
     const old = new Map(before.map((v) => [v.id, v]));
     // a video whose range didn't move keeps its id (its plan file is named by it), even when a join
@@ -1922,13 +1924,15 @@ function createCutThrough(opts) {
     const videos = found.map((v) => {
       const o = old.get(v.id);
       if (!o || o.from !== v.from || o.to !== v.to) return { ...v, plan: { status: 'none' } };
-      const kept = { ...v, include: o.include, delivery: o.delivery, name: o.name, kind: o.kind, talker: o.talker };
+      // a marker's name is typed in Resolve: renaming the marker renames the video
+      const kept = { ...v, include: o.include, delivery: o.delivery, name: v.fromMarker ? v.name : o.name, kind: o.kind, talker: o.talker };
       return { ...kept, plan: o.plan && o.plan.status === 'planned' && fs.existsSync(videoFiles(v.id).plan) ? o.plan : { status: 'none' } };
     });
     const codes = notes.filter((n) => n.code && n.code !== 'ATEM').length;
     writeVideos({
       label: s.label, multicam: s.day.multicam, madeAt: Date.now(), lpos: lp, notes: codes, firstCode: first, shootDay, offset,
-      slateNotes: notes, slateCodes: reads, active: Boolean(s.videos && s.videos.active), batch: null, videos, joins, marks
+      slateNotes: notes, slateCodes: reads, active: Boolean(s.videos && s.videos.active), batch: null, videos, joins, marks,
+      markerSpans: spans
     });
     emit();
     return snapshot();
@@ -1979,8 +1983,41 @@ function createCutThrough(opts) {
     const off = (r) => !(r[1] >= v.from && r[0] <= v.to);
     const joins = (s.videos.joins || []).filter(off);
     const marks = (s.videos.marks || []).filter(off);
-    writeVideos({ ...s.videos, joins, marks });
+    const markerSpans = (s.videos.markerSpans || []).filter((r) => off([r.from, r.to]));
+    writeVideos({ ...s.videos, joins, marks, markerSpans });
     return refind();
+  }
+
+  /** Every duration marker on the multicam clip in Resolve → one video each, named by the marker
+   *  (2026-12-01: a day with no slate, or recutting one or two sections). The videos are then only
+   *  those spans, through Find again too, until the editor goes back to splitting by slate. */
+  async function findFromMarkers() {
+    if (s.busy) throw new Error(`${s.busy} is still running`);
+    if (isNarration(s.day)) throw new Error('Narration splits by chapter');
+    if (!s.day || !s.mc) throw new Error('Run Prep first');
+    if (s.videos && (batchLive() || (s.videos.batch && s.videos.batch.status === 'draft'))) throw new Error('Discard or finish the batch first');
+    const res = await sendWorkerRequest({ cmd: 'ct_marker_spans', name: String(s.mc) }, 'resolve');
+    const d = (res && res.data) || {};
+    const total = dayFrames(s.day);
+    const { first } = tcClock(s.day);
+    // frame ids are counted from the clip's start; a timecode-sized number is made relative
+    const conv = (n) => (n > total + 1 && n - first >= 0 && n - first <= total + 1 ? n - first : n);
+    const spans = (d.spans || []).map((m) => {
+      const from = Math.max(0, conv(Math.round(Number(m.frame))));
+      return { from, to: Math.min(total, from + Math.round(Number(m.duration))), name: m.name || m.note || '' };
+    }).filter((r) => Number.isFinite(r.from) && r.to > r.from);
+    if (!spans.length) throw new Error(`No duration markers on ${s.mc} in Resolve`);
+    // no LPOS read: the last Find's slate notes if there are any (they only name or flag), else none
+    const v = s.videos;
+    const again = v && Array.isArray(v.slateNotes) && v.offset && 'slateCodes' in v ? v
+      : { lpos: null, slateNotes: [], firstCode: '', offset: { used: 0, auto: 0, manual: false }, slateCodes: null };
+    return findVideos({ again, spans });
+  }
+
+  /** Back from marker spans to splitting by slate / recordings. */
+  function findWithoutMarkers() {
+    const v = s.videos || {};
+    return findVideos({ offsetSec: v.offset && v.offset.manual ? v.offset.used : '', firstCode: v.firstCode || '', spans: null });
   }
 
   /** The In/Out marked on the multicam in Resolve becomes one video (a conversation with no
@@ -2739,6 +2776,8 @@ function createCutThrough(opts) {
     joinVideos: notWhileQueued(joinVideos),
     splitVideo: notWhileQueued(splitVideo),
     addMarkedVideo: notWhileQueued(addMarkedVideo),
+    findFromMarkers: notWhileQueued(findFromMarkers),
+    findWithoutMarkers: notWhileQueued(findWithoutMarkers),
     planVideos: notWhileQueued(planVideos),
     prepareBatch: notWhileQueued(prepareBatch),
     discardBatch,

@@ -19,6 +19,9 @@
  *   - Solo vs conversation per video, from who talks in it.
  *   - A range the editor marked (In/Out in Resolve) is exactly one video, whatever the slate says:
  *     for a conversation with no J-codes (2026-11-19). It wins over joins.
+ *   - Marker spans (2026-12-01): duration markers on the multicam clip. When there are any, the
+ *     videos are ONLY those spans (and any In/Out marks), each named by its marker — for a day
+ *     with no slate (stage talks) or to recut just one or two sections of a multicam.
  */
 
 const SPLIT_LOOKBACK_SEC = 45;      // a code typed up to this long after the video began
@@ -235,7 +238,7 @@ const tcLabel = (day, f) => frameToTc(f, day);
  *   label     the run label (names videos that have no J-code)
  *   firstCode the editor says the multicam starts on this code (notes already cut by notesFrom)
  */
-function findVideos({ day, words = null, notes = [], offsetSec = 0, label = 'video', firstCode = '', reads = null, joins = [], marks = [] }) {
+function findVideos({ day, words = null, notes = [], offsetSec = 0, label = 'video', firstCode = '', reads = null, joins = [], marks = [], spans = [] }) {
   const fs_ = frameSec(day);
   const sec = (x) => Math.round(x / fs_);
   const W = wordList(words);
@@ -270,7 +273,8 @@ function findVideos({ day, words = null, notes = [], offsetSec = 0, label = 'vid
   }
 
   // 1b. the editor's marked ranges: cut the pieces at their edges, and say which piece is in which
-  const M = (marks || []).filter((r) => Array.isArray(r) && r[1] > r[0]);
+  const S = (spans || []).filter((r) => r && r.to > r.from);
+  const M = [...S.map((r) => [r.from, r.to]), ...(marks || [])].filter((r) => Array.isArray(r) && r[1] > r[0]);
   const edges = [...new Set(M.flat())].sort((x, y) => x - y);
   const cut = [];
   for (const p of pieces) {
@@ -321,10 +325,12 @@ function findVideos({ day, words = null, notes = [], offsetSec = 0, label = 'vid
       joined.push({ ...p, gaps: [...p.gaps], joinIdx: j, joined: false, marked: p.markIdx !== null });
     }
   }
+  // marker spans: only the marked ranges are videos
+  const kept = S.length ? joined.filter((v) => v.markIdx !== null) : joined;
 
   // 3. names, flags, who talks
   const seen = {};
-  const videos = joined.map((v, i) => {
+  const videos = kept.map((v, i) => {
     const n = i + 1;
     const flags = [];
     const span = (v.to - v.from - v.gaps.reduce((t, [g0, g1]) => t + (g1 - g0), 0)) * fs_;
@@ -342,20 +348,22 @@ function findVideos({ day, words = null, notes = [], offsetSec = 0, label = 'vid
         .filter((c) => c !== v.code && !joined.some((x) => x.code === c));
       if (noted.length && !v.joined) flags.push(`Notes say ${noted.join(', ')}`);
     }
-    const later = joined.slice(i + 1).find((x) => x.code && x.code === v.code);
+    const later = kept.slice(i + 1).find((x) => x.code && x.code === v.code);
     if (later) flags.push(`${v.code} again at ${tcLabel(day, later.from)}`);
     const kind = mics.length > 1 && who.speakers.length >= 2 ? 'convo' : 'solo';
     const talker = kind === 'solo' ? (who.speakers[0] || who.top || mics[0] || null) : null;
-    const base = cleanName(v.code) || `${label} video ${n}`;
+    const span_ = v.markIdx !== null && v.markIdx < S.length ? S[v.markIdx] : null;
+    const base = (span_ && cleanName(span_.name)) || cleanName(v.code) || `${label} video ${n}`;
     seen[base] = (seen[base] || 0) + 1;
     const name = seen[base] > 1 ? `${base} (${seen[base]})` : base;
     return {
-      id: `v${String(n).padStart(2, '0')}${v.code ? `_${safeId(v.code)}` : ''}`,
+      id: `v${String(n).padStart(2, '0')}${span_ && safeId(span_.name) ? `_${safeId(span_.name)}` : v.code ? `_${safeId(v.code)}` : ''}`,
       n, name, code: v.code || null, from: v.from, to: v.to, gaps: v.gaps,
       fromTc: tcLabel(day, v.from), toTc: tcLabel(day, v.to), minutes: span / 60,
       words: who.words, kind, talker, delivery: kind === 'convo' ? 'convo' : null, flags, include: true,
       ...(v.joined ? { joined: true } : {}),
-      ...(v.marked ? { marked: true } : {})
+      ...(v.marked ? { marked: true } : {}),
+      ...(span_ ? { fromMarker: true } : {})
     };
   });
   // a name used twice: the first gets "(1)" too, so neither is a plain J-code

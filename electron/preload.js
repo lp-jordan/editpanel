@@ -248,6 +248,8 @@ contextBridge.exposeInMainWorld('cutThroughAPI', {
   joinVideos: (ids) => ipcRenderer.invoke('cut-through:join-videos', { ids }),
   splitVideo: (id) => ipcRenderer.invoke('cut-through:split-video', { id }),
   addMarkedVideo: () => ipcRenderer.invoke('cut-through:add-marked-video'),
+  findFromMarkers: () => ipcRenderer.invoke('cut-through:find-from-markers'),
+  findWithoutMarkers: () => ipcRenderer.invoke('cut-through:find-without-markers'),
   planVideos: (payload) => ipcRenderer.invoke('cut-through:plan-videos', payload),
   prepareBatch: (payload) => ipcRenderer.invoke('cut-through:batch-prepare', payload),
   discardBatch: () => ipcRenderer.invoke('cut-through:batch-discard'),
@@ -289,6 +291,8 @@ contextBridge.exposeInMainWorld('atemAPI', {
   /** The run held in main (progress, then the report and Resolve import), or null. */
   snapshot() { return ipcRenderer.invoke('atem:snapshot'); },
   dismiss() { return ipcRenderer.invoke('atem:dismiss'); },
+  pause() { return ipcRenderer.invoke('atem:pause'); },
+  resume() { return ipcRenderer.invoke('atem:resume'); },
   setImport(opts) { return ipcRenderer.invoke('atem:set-import', opts); },
   runImport() { return ipcRenderer.invoke('atem:run-import'); },
   onUpdate(callback) {
@@ -315,6 +319,8 @@ contextBridge.exposeInMainWorld('cardIngestAPI', {
   },
   start(targets) { return ipcRenderer.invoke('card-ingest:start', targets); },
   cancel() { return ipcRenderer.invoke('card-ingest:cancel'); },
+  pause() { return ipcRenderer.invoke('card-ingest:pause'); },
+  resume() { return ipcRenderer.invoke('card-ingest:resume'); },
   snapshot() { return ipcRenderer.invoke('card-ingest:snapshot'); },
   dismiss() { return ipcRenderer.invoke('card-ingest:dismiss'); },
   lastDest() { return ipcRenderer.invoke('card-ingest:last-dest'); },

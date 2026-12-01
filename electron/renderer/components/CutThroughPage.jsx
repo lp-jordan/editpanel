@@ -407,7 +407,7 @@ function CtVideoRow({ v, next, soloDefault, locked, busy, estimate, onPatch, onR
       </span>
       <span className="ct-vflags">
         {v.joined && <span className="tag info" title="Joined by hand">Joined</span>}
-        {v.marked && <span className="tag info" title="From a Resolve In/Out">Marked</span>}
+        {v.marked && <span className="tag info" title={v.fromMarker ? 'From a marker on the multicam' : 'From a Resolve In/Out'}>{v.fromMarker ? 'Marker' : 'Marked'}</span>}
         {flags.length > 0 && (
           <span className="tag warning" title={flags.join('\n')}>{flags.length === 1 ? flags[0] : `${flags[0]} +${flags.length - 1}`}</span>
         )}
@@ -969,9 +969,12 @@ function CutThroughPage({ connected }) {
       : mode === 'videos' ? (list.length ? `${ticked.length} of ${list.length} ticked · ${ticked.reduce((t, v) => t + v.minutes, 0).toFixed(1)} min` : '')
         : planForm.useMarks && ct.marks ? `Resolve In/Out · ${ct.marks.minutes.toFixed(1)} min` : planForm.start || planForm.end ? 'One section' : 'Whole day';
     const open = isOpen('videos', transcribed || Boolean(slateRun));
+    const byMarkers = Boolean(vids && Array.isArray(vids.markerSpans) && vids.markerSpans.length);
     const menu = mode === 'videos' ? [
       { label: 'Refresh LPOS projects', onClick: () => call('lpos', () => api.listLposProjects()), disabled: ct.lposLoading },
-      list.length > 0 && { label: 'Find again', onClick: () => call('videos', () => api.findVideos({ offsetSec: offsetDraft, firstCode })), disabled: locked || !transcribed }
+      list.length > 0 && !byMarkers && { label: 'Find again', onClick: () => call('videos', () => api.findVideos({ offsetSec: offsetDraft, firstCode })), disabled: locked || !transcribed },
+      byMarkers && api.findFromMarkers && { label: 'Read markers again', onClick: () => call('videos', () => api.findFromMarkers()), disabled: locked || !transcribed || !connected },
+      byMarkers && api.findWithoutMarkers && { label: 'Split by slate instead', onClick: () => call('videos', () => api.findWithoutMarkers()), disabled: locked || !transcribed }
     ] : null;
     let actions = null;
     const addMarked = mode === 'videos' && !narr && api.addMarkedVideo && (
@@ -979,16 +982,22 @@ function CutThroughPage({ connected }) {
         title={!connected ? 'Needs Resolve' : needs.videos || 'One video from the In/Out on the multicam in Resolve'}
         onClick={() => call('videos', () => api.addMarkedVideo())}>Add from In/Out</button>
     );
+    const fromMarkers = mode === 'videos' && !narr && api.findFromMarkers && (
+      <button type="button" className={list.length ? 'btn small ghost' : btn('find')} disabled={locked || Boolean(needs.videos) || !connected}
+        title={!connected ? 'Needs Resolve' : needs.videos || 'One video per duration marker on the multicam, named by the marker'}
+        onClick={() => call('videos', () => api.findFromMarkers())}>{byMarkers ? 'Read markers again' : 'From markers'}</button>
+    );
     if (slateRun) actions = cancelBtn('videos');
     else if (mode === 'videos' && !list.length) {
       actions = (
         <>
           {addMarked}
+          {fromMarkers}
           <button type="button" className={btn('find')} disabled={locked || Boolean(needs.videos)} title={needs.videos || ''}
-            onClick={() => call('videos', () => api.findVideos({ offsetSec: offsetDraft, firstCode }))}>Find videos</button>
+            onClick={() => call('videos', () => api.findVideos({ offsetSec: offsetDraft, firstCode, spans: null }))}>Find videos</button>
         </>
       );
-    } else if (addMarked) actions = addMarked;
+    } else if (addMarked || fromMarkers) actions = <>{addMarked}{fromMarkers}</>;
     return (
       <CtStep key="videos" n={3} title="Videos" status={status} statusText={statusText}
         need={!transcribed ? needs.videos : null} open={open} onToggle={toggle('videos', open)}
@@ -1095,7 +1104,7 @@ function CutThroughPage({ connected }) {
                       estimate={batchDraft && batch.items ? batch.items[v.id] : null}
                       onPatch={(patch) => call('videos', () => api.updateVideo(v.id, patch))}
                       onRetry={() => call('plan', () => api.planVideos({ ...planForm_, ids: [v.id] }))}
-                      onJoin={api.joinVideos ? () => call('videos', () => api.joinVideos([v.id, list[i + 1].id])) : null}
+                      onJoin={api.joinVideos && !byMarkers ? () => call('videos', () => api.joinVideos([v.id, list[i + 1].id])) : null}
                       onSplit={api.splitVideo ? () => call('videos', () => api.splitVideo(v.id)) : null} />
                   ))}
                 </div>

@@ -28,7 +28,7 @@ from .import_media import handle_import_media
 from .import_graphics import handle_import_graphics
 from .create_multicam import handle_create_multicam, handle_create_multicam_timelines
 from .project_status import handle_project_status_refresh, handle_project_status_get
-from .cut_through import handle_ct_list_multicams, handle_ct_run_step, handle_ct_read_timeline, handle_ct_mark_in_out, handle_ct_set_markers, handle_ct_render_audio
+from .cut_through import handle_ct_list_multicams, handle_ct_run_step, handle_ct_read_timeline, handle_ct_mark_in_out, handle_ct_marker_spans, handle_ct_set_markers, handle_ct_render_audio
 
 
 RESOLVE_HANDLERS = {
@@ -65,6 +65,7 @@ RESOLVE_HANDLERS = {
     "ct_list_multicams": handle_ct_list_multicams,
     "ct_run_step": handle_ct_run_step,
     "ct_mark_in_out": handle_ct_mark_in_out,
+    "ct_marker_spans": handle_ct_marker_spans,
     "ct_read_timeline": handle_ct_read_timeline,
     "ct_set_markers": handle_ct_set_markers,
     "ct_render_audio": handle_ct_render_audio,

@@ -3873,6 +3873,8 @@ app.whenReady().then(() => {
   ipcMain.handle('cut-through:join-videos', ctCall((a) => cutThrough.joinVideos((a && a.ids) || [])));
   ipcMain.handle('cut-through:split-video', ctCall((a) => cutThrough.splitVideo(a && a.id)));
   ipcMain.handle('cut-through:add-marked-video', ctCall(() => cutThrough.addMarkedVideo()));
+  ipcMain.handle('cut-through:find-from-markers', ctCall(() => cutThrough.findFromMarkers()));
+  ipcMain.handle('cut-through:find-without-markers', ctCall(() => cutThrough.findWithoutMarkers()));
   ipcMain.handle('cut-through:plan-videos', ctCall((a) => cutThrough.planVideos(a)));
   ipcMain.handle('cut-through:batch-prepare', ctCall((a) => cutThrough.prepareBatch(a)));
   ipcMain.handle('cut-through:batch-discard', ctCall(() => cutThrough.discardBatch()));
@@ -3960,6 +3962,8 @@ app.whenReady().then(() => {
     }
   });
   ipcMain.handle('card-ingest:cancel', () => cardIngest.cancel());
+  ipcMain.handle('card-ingest:pause', () => cardIngest.pause());
+  ipcMain.handle('card-ingest:resume', () => cardIngest.resume());
   ipcMain.handle('card-ingest:snapshot', () => ({ ok: true, data: cardIngest.snapshot() }));
   ipcMain.handle('card-ingest:dismiss', () => cardIngest.dismiss());
   ipcMain.handle('card-ingest:last-dest', () => ({ ok: true, data: (controlPlane && controlPlane.getPreferences().cardIngestLastDest) || '' }));
@@ -4031,6 +4035,8 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('atem:cancel-ingest', () => atemRun.cancel());
+  ipcMain.handle('atem:pause', () => atemRun.pause());
+  ipcMain.handle('atem:resume', () => atemRun.resume());
   ipcMain.handle('atem:snapshot', () => ({ ok: true, data: atemRun.snapshot() }));
   ipcMain.handle('atem:dismiss', () => atemRun.dismiss());
   ipcMain.handle('atem:set-import', (_, opts) => atemRun.setImport(opts || {}));
