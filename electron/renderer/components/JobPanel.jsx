@@ -1093,6 +1093,9 @@ function JobPanel({ open, onClose, focusRequest, dashboard, activeExport, cutThr
                     // moves.
                     const isCommentPull = run.item_type === 'comment_pull';
                     if (isCommentPull) {
+                      const cTotal = run.comments_total || 0;
+                      const cDone = run.comments_done || 0;
+                      const cPct = cTotal > 0 ? Math.round((cDone / cTotal) * 100) : 0;
                       return (
                         <div key={run.job_id} data-run-id={run.job_id} className={`job-panel-row comment-pull-row${highlightId === run.job_id ? ' is-highlighted' : ''}`}>
                           <div className="job-panel-row-top">
@@ -1117,6 +1120,17 @@ function JobPanel({ open, onClose, focusRequest, dashboard, activeExport, cutThr
                               </button>
                             </div>
                           </div>
+                          {cTotal > 0 && (
+                            <>
+                              <div className="job-panel-progress-track">
+                                <div
+                                  className="job-panel-progress-fill result"
+                                  style={{ width: `${cPct}%` }}
+                                />
+                              </div>
+                              <p className="job-panel-substep">{cDone} of {cTotal} done</p>
+                            </>
+                          )}
                         </div>
                       );
                     }

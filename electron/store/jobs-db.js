@@ -346,7 +346,31 @@ class JobsDb {
       ORDER BY r.created_at DESC
       LIMIT ?
     `);
-    return stmt.all(limit);
+    const runs = stmt.all(limit);
+    // Pull Comments runs: how many of the comments you can Mark done are done.
+    const itemsStmt = this.db.prepare(
+      `SELECT item_data_json FROM result_items WHERE job_id = ? AND item_key != '__summary__'`
+    );
+    for (const run of runs) {
+      if (run.item_type !== 'comment_pull') continue;
+      let total = 0;
+      let done = 0;
+      for (const row of itemsStmt.all(run.job_id)) {
+        let data;
+        try { data = row.item_data_json ? JSON.parse(row.item_data_json) : null; } catch { data = null; }
+        if (!data) continue;
+        const completed = data.completed || {};
+        // Same rule as the report's Mark done button: placed/kept with an id and a frame.
+        for (const c of [...(data.placed || []), ...(data.kept || [])]) {
+          if (!c || !c.commentId || typeof c.frame !== 'number') continue;
+          total += 1;
+          if (completed[c.commentId] === true) done += 1;
+        }
+      }
+      run.comments_total = total;
+      run.comments_done = done;
+    }
+    return runs;
   }
 
   /**
