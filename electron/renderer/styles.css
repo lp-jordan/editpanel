@@ -3691,6 +3691,25 @@ button.status-bar-chip-btn:disabled {
   font-variant-numeric: tabular-nums;
 }
 
+.comment-pull-progress {
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.comment-pull-progress-track {
+  flex: 1;
+  height: 4px;
+}
+
+.comment-pull-progress-text {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .comment-pull-controls {
   margin-left: auto;
   display: flex;

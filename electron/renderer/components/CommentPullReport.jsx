@@ -333,6 +333,22 @@ function CommentPullReport({ jobId, run, onClose, resolveProject, resolveConnect
 
   const anyBusy = Object.values(busyComments).some(Boolean);
 
+  // Done progress: comments with a Mark done button (placed/kept with an id and
+  // a frame), same rule the Jobs panel uses.
+  const progress = React.useMemo(() => {
+    let total = 0;
+    let done = 0;
+    for (const t of timelineItems) {
+      for (const c of [...(t.placed || []), ...(t.kept || [])]) {
+        if (!c?.commentId || typeof c.frame !== 'number') continue;
+        total += 1;
+        const st = completionState[c.commentId];
+        if (st === 'completed' || st === 'completing') done += 1;
+      }
+    }
+    return { total, done, pct: total > 0 ? Math.round((done / total) * 100) : 0 };
+  }, [timelineItems, completionState]);
+
   // Esc closes the report unless a Mark done / Reopen is in flight.
   React.useEffect(() => {
     function handleKey(e) {
@@ -542,6 +558,22 @@ function CommentPullReport({ jobId, run, onClose, resolveProject, resolveConnect
                   <button className="btn small ghost" onClick={toggleAll}>
                     {allExpanded ? 'Collapse all' : 'Expand all'}
                   </button>
+                </div>
+              )}
+              {progress.total > 0 && (
+                <div className="comment-pull-progress">
+                  <div
+                    className="job-panel-progress-track comment-pull-progress-track"
+                    role="progressbar"
+                    aria-valuemin={0}
+                    aria-valuemax={progress.total}
+                    aria-valuenow={progress.done}
+                  >
+                    <div className="job-panel-progress-fill result" style={{ width: `${progress.pct}%` }} />
+                  </div>
+                  <span className="comment-pull-progress-text">
+                    {progress.done}/{progress.total} · {progress.pct}% done
+                  </span>
                 </div>
               )}
             </div>
