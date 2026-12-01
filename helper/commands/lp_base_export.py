@@ -157,6 +157,16 @@ def handle_lp_base_export(payload: Dict[str, Any]) -> Dict[str, Any]:
         bitrate_preset = make_bitrate_preset(rh.resolve, project, export_preset_name, video_bitrate_kbps, rh.log)
     queue_preset = bitrate_preset or export_preset_name
 
+    # Audio only: the LP presets are H.264, which Resolve won't queue with video
+    # off. Render WAV / linear PCM instead (same pick as Cut-through Score).
+    audio_only = export_video is False
+    audio_fmt = audio_codec = None
+    if audio_only:
+        from .cut_through import _audio_format
+        audio_fmt, audio_codec = _audio_format(project)
+        rh.log(f"Audio only: rendering {audio_fmt}/{audio_codec}.")
+
+    failures: List[str] = []
     try:
         for timeline in matched_timelines:
             t_tl = time.time()
@@ -178,7 +188,14 @@ def handle_lp_base_export(payload: Dict[str, Any]) -> Dict[str, Any]:
                 rh.log(
                     f"Error: Failed to load export preset '{export_preset_name}' for timeline '{timeline_name}'."
                 )
+                failures.append(f"{timeline_name}: couldn't load preset '{export_preset_name}'")
                 continue
+
+            if audio_only and audio_codec is not None:
+                if not project.SetCurrentRenderFormatAndCodec(audio_fmt, audio_codec):
+                    rh.log(f"Error: Resolve rejected {audio_fmt}/{audio_codec} for '{timeline_name}'.")
+                    failures.append(f"{timeline_name}: Resolve rejected {audio_fmt}/{audio_codec}")
+                    continue
 
             # Video/audio toggles in their own call so a rejection can't void the
             # destination override below.
@@ -241,6 +258,7 @@ def handle_lp_base_export(payload: Dict[str, Any]) -> Dict[str, Any]:
                 })
             else:
                 rh.log(f"Error: Failed to add timeline '{timeline_name}' to the render queue.")
+                failures.append(f"{timeline_name}: Resolve refused to add it to the render queue")
     finally:
         drop_bitrate_preset(project, bitrate_preset, rh.log)
 
@@ -249,6 +267,7 @@ def handle_lp_base_export(payload: Dict[str, Any]) -> Dict[str, Any]:
             rh.log(f"Timeline: {entry['name']}, Job ID: {entry['id']}")
     else:
         rh.log("No render jobs were added.")
+        return {"result": False, "matched": len(matched_timelines), "failures": failures}
 
     rh.log(f"Finished processing all matched timelines ({time.time() - t0:.1f}s total).")
     return {"result": True, "jobs": render_jobs, "target_dir": target_dir or None}

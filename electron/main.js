@@ -4085,7 +4085,9 @@ app.whenReady().then(() => {
 
       const res = await sendWorkerRequest(payload, WORKERS.resolve);
       const data = res?.data || {};
-      if (data.result === false) return { ok: true, empty: true };
+      if (data.result === false) {
+        return { ok: true, empty: true, matched: data.matched || 0, failures: Array.isArray(data.failures) ? data.failures : [] };
+      }
 
       // Phase 5c.1 (2026-06-02): lp_base_export now returns rich per-job dicts
       // including timeline_uid / start_timecode / fps / project_name captured at

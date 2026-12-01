@@ -540,11 +540,19 @@ function ExportDeliverOverlay({ open, onClose, connected, resolveProject, lposRe
         return;
       }
       if (res.empty) {
-        setResult({
-          warning: `Nothing in the "${exportBin}" bin matches a timeline name.`
-        });
+        const failures = Array.isArray(res.failures) ? res.failures : [];
+        if (res.matched > 0) {
+          setResult({
+            warning: `Resolve wouldn't queue ${res.matched === 1 ? 'the timeline' : `any of the ${res.matched} timelines`}.${failures[0] ? ` ${failures[0]}` : ''}`
+          });
+          failures.forEach(f => onLog?.(`[export] ${f}`));
+        } else {
+          setResult({
+            warning: `Nothing in the "${exportBin}" bin matches a timeline name.`
+          });
+          onLog?.('[export] No matching timelines for the EXPORT bin.');
+        }
         setStage('done');
-        onLog?.('[export] No matching timelines for the EXPORT bin.');
         return;
       }
 
