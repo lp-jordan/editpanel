@@ -105,6 +105,14 @@ function orderedComments(t, sortMode) {
   return rows;
 }
 
+// Timeline order: 'pull' keeps the order the pull wrote them in; 'name' sorts
+// by timeline name with natural number ordering (J2 before J10).
+const _nameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+function orderedTimelines(list, timelineSort) {
+  if (timelineSort !== 'name') return list;
+  return [...list].sort((a, b) => _nameCollator.compare(a.timelineName || '', b.timelineName || ''));
+}
+const TIMELINE_SORT_KEY = 'commentPullReport.timelineSort';
 
 // Record timecode for a marker. Prefer the exact marker frame (0-relative to
 // the timeline start) and fall back to the comment's timestamp.
@@ -266,6 +274,13 @@ function CommentPullReport({ jobId, run, onClose, resolveProject, resolveConnect
   const [runLabel, setRunLabel] = React.useState(run?.label || '');
   const [expanded, setExpanded] = React.useState({}); // timelineUid -> bool
   const [sortMode, setSortMode] = React.useState('timecode'); // 'timecode' | 'newest'
+  const [timelineSort, setTimelineSortState] = React.useState(() => {
+    try { return localStorage.getItem(TIMELINE_SORT_KEY) === 'name' ? 'name' : 'pull'; } catch { return 'pull'; }
+  }); // 'pull' | 'name'
+  function setTimelineSort(mode) {
+    setTimelineSortState(mode);
+    try { localStorage.setItem(TIMELINE_SORT_KEY, mode); } catch {}
+  }
   // 5c.10: per-comment local completion state (commentId -> 'completing' | 'completed' | 'reopening' | 'open').
   // The actual truth is the LPOS comment's `completed` flag; this is local
   // mirror state for the UI's optimistic-then-confirmed transition.
@@ -506,6 +521,24 @@ function CommentPullReport({ jobId, run, onClose, resolveProject, resolveConnect
               <CountLine parts={countParts(totals, true)} className="comment-pull-totals" />
               {hasTimelineActivity && (
                 <div className="comment-pull-controls">
+                  <div className="comment-pull-sort" role="group" aria-label="Sort timelines">
+                    <button
+                      className={timelineSort === 'pull' ? 'active' : ''}
+                      aria-pressed={timelineSort === 'pull'}
+                      onClick={() => setTimelineSort('pull')}
+                      title="Timelines in the order they were pulled"
+                    >
+                      Default
+                    </button>
+                    <button
+                      className={timelineSort === 'name' ? 'active' : ''}
+                      aria-pressed={timelineSort === 'name'}
+                      onClick={() => setTimelineSort('name')}
+                      title="Timelines sorted by name"
+                    >
+                      Name
+                    </button>
+                  </div>
                   <div className="comment-pull-sort" role="group" aria-label="Sort comments">
                     <button
                       className={sortMode === 'timecode' ? 'active' : ''}
@@ -532,7 +565,7 @@ function CommentPullReport({ jobId, run, onClose, resolveProject, resolveConnect
             {/* Per-timeline collapsible list */}
             {hasTimelineActivity ? (
               <div className="comment-pull-timelines">
-                {timelineItems.map(t => {
+                {orderedTimelines(timelineItems, timelineSort).map(t => {
                   const isOpen = !!expanded[t.timelineUid];
                   const totalThis = (t.placed?.length || 0) + (t.kept?.length || 0) + (t.removed?.length || 0) + (t.skipped?.length || 0);
                   const headParts = countParts({
