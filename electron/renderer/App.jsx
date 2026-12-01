@@ -179,6 +179,7 @@ function App() {
   const [activeExport, setActiveExport]       = React.useState(null);
   const [cutThroughRun, setCutThroughRun]     = React.useState(null);
   const [cardRun, setCardRun]                 = React.useState(null);
+  const [atemRun, setAtemRun]                 = React.useState(null);
   const [openSeqOpen, setOpenSeqOpen]         = React.useState(false);
   // Phase 3.5: bumps when the Jobs-tab "exports awaiting assignment" pill is
   // clicked. ExportsPanel observes the change and expands itself filtered to
@@ -1056,6 +1057,38 @@ function App() {
     return api.onUpdate(apply);
   }, [showToast]);
 
+  // ATEM ingest runs in the main process too: the Jobs pill and row follow it
+  // with the overlay closed, and a toast says when it finishes.
+  const atemIngestOpenRef = React.useRef(false);
+  atemIngestOpenRef.current = atemIngestOpen;
+  React.useEffect(() => {
+    const api = window.atemAPI;
+    if (!api?.snapshot) return undefined;
+    let lastState = null;
+    const apply = (snap) => {
+      const next = atemRunOf(snap);
+      if (lastState === 'running' && next && next.state !== 'running' && !atemIngestOpenRef.current) {
+        showToast(`ATEM ingest ${next.state === 'canceled' ? 'canceled' : next.state === 'failed' ? 'failed' : 'finished'}`, {
+          tone: next.state === 'done' && !next.failed ? 'success' : next.state === 'failed' ? 'error' : 'warning',
+          detail: `${next.ok} of ${next.total} file${next.total !== 1 ? 's' : ''} ingested.`,
+          duration: 8000
+        });
+      }
+      lastState = next ? next.state : null;
+      setAtemRun((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+    };
+    api.snapshot().then((res) => apply(res?.data || null)).catch(() => {});
+    return api.onUpdate(apply);
+  }, [showToast]);
+
+  // The ATEM import into Resolve waits (overlay open or closed) until the
+  // project that was open at Start is open again; main runs it once.
+  React.useEffect(() => {
+    if (!atemRun || !atemRun.importWanted || atemRun.importState !== 'idle') return;
+    if (!connected || (atemRun.importTarget && project !== atemRun.importTarget)) return;
+    window.atemAPI?.runImport?.().catch(() => {});
+  }, [atemRun, connected, project]);
+
   const currentWorkspace = workspaceConfig[route];
 
   function renderStatusBar() {
@@ -1066,7 +1099,8 @@ function App() {
     const exportQueued    = activeExport && activeExport.state === 'queued';
     const exportRunning = exportRendering || exportUploading;
     const cardRunning = cardRun && cardRun.state === 'running';
-    const showBusy = Boolean(runningJob) || exportRunning || Boolean(cutThroughRun) || cardRunning;
+    const atemRunning = atemRun && atemRun.state === 'running';
+    const showBusy = Boolean(runningJob) || exportRunning || Boolean(cutThroughRun) || cardRunning || atemRunning;
     const showAdvisory = Boolean(resolveAdvisory) &&
       !connected &&
       resolveAdvisory.code !== dismissedAdvisoryCode;
@@ -1144,6 +1178,8 @@ function App() {
                 ? `Cut-through: ${cutThroughRun.step}${cutThroughRun.pct != null ? ` ${cutThroughRun.pct}%` : ''}`
                 : cardRunning
                 ? `Cards ${cardRun.pct}%`
+                : atemRunning
+                ? `ATEM ${atemRun.pct}%`
                 : exportQueued
                 ? 'Export queued'
                 : 'Jobs'}
@@ -1627,6 +1663,8 @@ function App() {
         cutThroughRun={cutThroughRun}
         cardRun={cardRun}
         onOpenCardIngest={() => { setJobPanelOpen(false); setCardIngestOpen(true); }}
+        atemRun={atemRun}
+        onOpenAtemIngest={() => { setJobPanelOpen(false); setAtemIngestOpen(true); }}
         exportVersion={exportVersion}
         resolveProject={project}
         peers={peers}

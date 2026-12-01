@@ -5,6 +5,11 @@
  * Stage 2 — configure: choose local destination folder, review summary, start
  * Stage 3 — progress:  live per-file progress; cancel; completion state
  *
+ * The run itself (copy progress, the report, the Resolve import) lives in the
+ * main process (workers/atem_ingest_run.js): the overlay can close mid-ingest
+ * and reopens onto the same run. App starts the import once the Start project
+ * is open in Resolve.
+ *
  * Props:
  *   open           — boolean
  *   onClose        — () => void
@@ -78,63 +83,36 @@ function AtemIngestOverlay({ open, onClose, atemHost, resolveConnected, resolveP
   const [bins, setBins]             = React.useState([]);
   const [binTree, setBinTree]       = React.useState([]);
   const [binsLoading, setBinsLoading] = React.useState(false);
-  // Local paths + camera info accumulated as files land, so the post-ingest
-  // import knows exactly what to pull into Resolve (survives event-handler
-  // closures by living in a ref).
-  const doneFilesRef = React.useRef([]);
-  const [importState, setImportState]   = React.useState('idle'); // 'idle'|'running'|'done'|'error'
-  const [importResult, setImportResult] = React.useState(null);   // { imported, failed }
-  const [importError, setImportError]   = React.useState(null);
-  // The Resolve project open when the ingest started: the import goes there and nowhere else,
-  // so it waits (window open) until that project is open again.
-  const [importTarget, setImportTarget] = React.useState(null);
+  // The run held in main (null = none): progress, then the report and import.
+  const [run, setRun] = React.useState(null);
+  const [starting, setStarting] = React.useState(false);
+  const [startError, setStartError] = React.useState(null);
 
-  // ── Progress state ─────────────────────────────────────
-  const [progressItems, setProgressItems] = React.useState([]); // [{ session, file, state, camInfo }]
-  const [currentProgress, setCurrentProgress] = React.useState(null);
-  const [ingestDone, setIngestDone] = React.useState(false);
-  const [ingestError, setIngestError] = React.useState(null);
-  const [ingestCanceled, setIngestCanceled] = React.useState(false);
-  const [canceling, setCanceling]   = React.useState(false);
-  const [filesDone, setFilesDone]   = React.useState(0);
-  const [filesTotal, setFilesTotal] = React.useState(0);
-  // Bytes, for the % and time left: finished files' sizes (copied, already there or failed)
-  // plus the file in flight, against the whole run. The rate counts only bytes actually
-  // copied, from the first byte on, so already-copied files don't make it look fast.
-  const [bytesTotal, setBytesTotal]       = React.useState(0);
-  const [bytesFinished, setBytesFinished] = React.useState(0);
-  const fileSizesRef = React.useRef({});                    // "session/file" → size
-  const rateRef = React.useRef({ startedAt: null, copied: 0 });
-
-  // Reset when overlay opens
+  // Reset when overlay opens; pick up a run in flight (or its report).
   React.useEffect(() => {
-    if (!open) return;
+    if (!open) return undefined;
     setStage('browse');
     setSessions([]);
     setBrowseError(null);
     setSelected(new Set());
     setDestination('');
     setExcludedCams(new Set(DEFAULT_EXCLUDED_CAMS));
-    setProgressItems([]);
-    setCurrentProgress(null);
-    setIngestDone(false);
-    setIngestError(null);
-    setIngestCanceled(false);
-    setCanceling(false);
-    setFilesDone(0);
-    setFilesTotal(0);
-    setBytesTotal(0);
-    setBytesFinished(0);
     setHost(DEFAULT_HOST);
-    doneFilesRef.current = [];
-    setImportState('idle');
-    setImportResult(null);
-    setImportError(null);
-    setImportTarget(null);
-    // Keep importToResolve/importBin choices across reopen only within a session
-    // is not desirable here — reset the toggle so it never fires unexpectedly.
+    setStartError(null);
+    setStarting(false);
+    // The toggle starts off each time so an import never fires unexpectedly.
     setImportToResolve(false);
     setImportBin(IMPORT_DEFAULT_BIN);
+    if (!window.atemAPI?.snapshot) return undefined;
+    let live = true;
+    window.atemAPI.snapshot().then(r => {
+      if (!live) return;
+      const snap = r?.data || null;
+      setRun(snap);
+      if (snap) setStage('progress');
+    }).catch(() => {});
+    const off = window.atemAPI.onUpdate((snap) => setRun(snap));
+    return () => { live = false; off(); };
   }, [open]);
 
   // Load the current Resolve project's bins for the import dropdown. Best-effort:
@@ -158,57 +136,37 @@ function AtemIngestOverlay({ open, onClose, atemHost, resolveConnected, resolveP
     return () => { cancelled = true; };
   }, [open, resolveConnected]);
 
-  // Fire the Resolve import once the ingest finishes cleanly and the toggle is on.
-  // Runs from an effect (not inside the progress handler) so it reads fresh
-  // importBin/importToResolve state rather than a stale event-handler closure.
-  // A canceled ingest doesn't import: the editor asked it to stop.
-  // It waits while another project is open, and runs as soon as the one from Start is open again.
-  const onImportTarget = !importTarget || resolveProject === importTarget;
-  React.useEffect(() => {
-    if (!ingestDone || ingestError || ingestCanceled) return;
-    if (!importToResolve || !resolveConnected || !onImportTarget) return;
-    if (importState !== 'idle') return;
-    runResolveImport();
-  }, [ingestDone, ingestError, ingestCanceled, importToResolve, resolveConnected, importState, onImportTarget]);
+  const ingestRunning = !!run && run.state === 'running';
 
-  // While files are copying (or the follow-up Resolve import runs) the overlay
-  // can't close: App unmounts it on close, which would drop the progress view
-  // and skip the import. Cancel in the footer is the way out of an ingest.
-  const ingestRunning = stage === 'progress' && !ingestDone;
-  const closeBlocked  = ingestRunning || importState === 'running';
+  // The run was cleared elsewhere (Jobs panel): back to the session list.
+  React.useEffect(() => {
+    if (stage === 'progress' && !run) setStage('browse');
+  }, [stage, run]);
 
   function requestClose() {
-    if (closeBlocked) return;
     onClose?.();
   }
 
   // Escape-to-close — second escape route in case the X button gets eaten
-  // by an OS drag region or some other Electron quirk. Ignored while a run
-  // is in progress (same rule as the × button).
+  // by an OS drag region or some other Electron quirk. Closing never stops a
+  // run: it keeps going in the main process.
   React.useEffect(() => {
     if (!open) return;
     function onKey(e) {
-      if (e.key === 'Escape' && !closeBlocked) {
+      if (e.key === 'Escape') {
         e.preventDefault();
         onClose?.();
       }
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose, closeBlocked]);
+  }, [open, onClose]);
 
-  // Auto-connect when browse stage is shown
+  // Auto-connect when browse stage is shown (not while a run is on screen)
   React.useEffect(() => {
-    if (!open || stage !== 'browse' || sessions.length > 0 || connecting) return;
+    if (!open || stage !== 'browse' || run || sessions.length > 0 || connecting) return;
     handleConnect();
-  }, [open, stage]);
-
-  // Subscribe to atem-progress events during ingest
-  React.useEffect(() => {
-    if (!window.atemAPI?.onProgress) return;
-    const unsub = window.atemAPI.onProgress(handleProgressEvent);
-    return unsub;
-  }, []);
+  }, [open, stage, run]);
 
   // ── Helpers ─────────────────────────────────────────────
 
@@ -302,147 +260,49 @@ function AtemIngestOverlay({ open, onClose, atemHost, resolveConnected, resolveP
   }
 
   async function handleStartIngest() {
-    if (!destination || ingestSessions.length === 0) return;
-    setImportTarget(importToResolve && resolveProject ? resolveProject : null);
-
-    const total = selectedFileCount;
-
-    // Build initial progress item list
-    setProgressItems(ingestSessions.flatMap(s =>
-      s.files.map(f => ({ session: s.name, file: f.name, state: 'pending', camInfo: null }))
-    ));
-    setFilesTotal(total);
-    setFilesDone(0);
-    fileSizesRef.current = Object.fromEntries(ingestSessions.flatMap(s => s.files.map(f => [`${s.name}/${f.name}`, f.size || 0])));
-    rateRef.current = { startedAt: null, copied: 0 };
-    setBytesTotal(selectedBytes);
-    setBytesFinished(0);
-    setIngestDone(false);
-    setIngestError(null);
-    setIngestCanceled(false);
-    setCanceling(false);
-    setStage('progress');
-    onLog?.(`[ATEM] Ingesting ${total} file${total !== 1 ? 's' : ''} into ${destination}…`);
-
+    if (!destination || ingestSessions.length === 0 || starting) return;
+    setStarting(true);
+    setStartError(null);
     let res;
     try {
       res = await window.atemAPI?.startIngest({
         host,
         sessions: ingestSessions,
-        destination
+        destination,
+        importOpts: {
+          wanted: importToResolve && resolveConnected,
+          bin: importBin || IMPORT_DEFAULT_BIN,
+          target: importToResolve && resolveProject ? resolveProject : null,
+        },
       });
     } catch (err) {
       res = { ok: false, error: err?.message || String(err) };
+    } finally {
+      setStarting(false);
     }
-    // The main process refused to start (no DB, bad args): no progress events
-    // will follow, so end the run here instead of spinning forever.
-    if (res && res.ok === false) {
-      onLog?.(`[ATEM] Ingest didn't start: ${res.error || 'unknown error'}`);
-      setIngestError(res.error || 'unknown error');
-      setIngestDone(true);
+    if (!res?.ok) {
+      onLog?.(`[ATEM] Ingest didn't start: ${res?.error || 'unknown error'}`);
+      setStartError(res?.error || 'unknown error');
+      return;
     }
-  }
-
-  function handleProgressEvent(event) {
-    if (event.type === 'file-start') {
-      setCurrentProgress({ session: event.session, file: event.file, bytes: 0, size: event.size });
-      setProgressItems(prev => prev.map(item =>
-        item.session === event.session && item.file === event.file
-          ? { ...item, state: 'downloading', camInfo: event.camInfo }
-          : item
-      ));
-    } else if (event.type === 'file-bytes') {
-      const r = rateRef.current;
-      if (r.startedAt == null && event.bytes > 0) r.startedAt = Date.now();
-      if (Number.isFinite(event.bytesTotal)) r.copied = event.bytesTotal;
-      setCurrentProgress(prev => prev ? { ...prev, bytes: event.bytes } : prev);
-    } else if (event.type === 'file-done' || event.type === 'file-skipped') {
-      setFilesDone(prev => prev + 1);
-      setBytesFinished(prev => prev + (fileSizesRef.current[`${event.session}/${event.file}`] || 0));
-      setCurrentProgress(prev => prev && prev.file === event.file ? { ...prev, finished: true } : prev);
-      // Record the on-disk path + camera so the post-ingest import can pull it
-      // into Resolve. Both done and skipped (already-on-disk) carry destPath.
-      if (event.destPath) {
-        doneFilesRef.current.push({
-          local_path: event.destPath,
-          session:    event.session,
-          cam_number: event.camInfo?.camNumber ?? null,
-        });
-      }
-      setProgressItems(prev => prev.map(item =>
-        item.session === event.session && item.file === event.file
-          ? { ...item, state: event.type === 'file-skipped' ? 'skipped' : 'done', camInfo: event.camInfo ?? item.camInfo }
-          : item
-      ));
-    } else if (event.type === 'file-error') {
-      // filesDone counts files *processed* (drives the progress line); the
-      // done screen counts only done + skipped as ingested.
-      setFilesDone(prev => prev + 1);
-      setBytesFinished(prev => prev + (fileSizesRef.current[`${event.session}/${event.file}`] || 0));
-      setCurrentProgress(prev => prev && prev.file === event.file ? { ...prev, finished: true } : prev);
-      onLog?.(`[ATEM] ${event.file} failed: ${event.error || 'unknown error'}`);
-      setProgressItems(prev => prev.map(item =>
-        item.session === event.session && item.file === event.file
-          ? { ...item, state: 'error', error: event.error }
-          : item
-      ));
-    } else if (event.type === 'ingest-complete') {
-      setIngestDone(true);
-      setCanceling(false);
-      if (!event.ok && event.error === 'canceled') {
-        setIngestCanceled(true);
-        onLog?.('[ATEM] Ingest canceled.');
-      } else if (!event.ok) {
-        setIngestError(event.error);
-        onLog?.(`[ATEM] Ingest failed: ${event.error || 'unknown error'}`);
-      }
-    } else if (event.type === 'ingest-error') {
-      setIngestDone(true);
-      setCanceling(false);
-      setIngestError(event.error);
-      onLog?.(`[ATEM] Ingest failed: ${event.error || 'unknown error'}`);
-    }
+    setRun(res.run || null);
+    setStage('progress');
   }
 
   async function handleCancel() {
-    if (canceling) return;
-    setCanceling(true);
-    onLog?.('[ATEM] Canceling ingest…');
+    if (!run || run.cancelRequested) return;
     try {
       await window.atemAPI?.cancelIngest();
     } catch (err) {
-      setCanceling(false);
       onLog?.(`[ATEM] Cancel failed: ${err?.message || String(err)}`);
     }
   }
 
-  async function runResolveImport() {
-    const files = doneFilesRef.current;
-    if (!window.leaderpassAPI || files.length === 0) {
-      setImportResult({ imported: 0, failed: 0 });
-      setImportState('done');
-      return;
-    }
-    setImportState('running');
-    setImportError(null);
-    onLog?.(`[ATEM] Importing ${files.length} clip(s) into Resolve: ${importBin}…`);
-    try {
-      const res = await window.leaderpassAPI.call('import_media', {
-        parent_bin: importBin || IMPORT_DEFAULT_BIN,
-        files,
-        ...(importTarget ? { expect_project: importTarget } : {}),   // the helper refuses any other open project
-      });
-      const data = res?.data || {};
-      setImportResult({ imported: data.imported ?? 0, failed: data.failed ?? 0 });
-      setImportState('done');
-      onLog?.(`[ATEM] Resolve import: ${data.imported ?? 0} clip(s) into ${importBin}` +
-        (data.failed ? ` · ${data.failed} failed` : ''));
-    } catch (err) {
-      const msg = err?.error?.message || err?.error || err?.message || 'import failed';
-      setImportError(String(msg));
-      setImportState('error');
-      onLog?.(`[ATEM] Resolve import failed: ${msg}`);
-    }
+  // Done clears the run (and skips an import still waiting for its project).
+  async function handleDone() {
+    try { await window.atemAPI?.dismiss(); } catch (_) {}
+    setRun(null);
+    onClose?.();
   }
 
   // ── Selected summary ────────────────────────────────────
@@ -666,9 +526,14 @@ function AtemIngestOverlay({ open, onClose, atemHost, resolveConnected, resolveP
   };
 
   function renderDoneSummary() {
-    const total     = progressItems.length || filesTotal;
-    const okCount   = progressItems.filter(i => i.state === 'done' || i.state === 'skipped').length;
-    const failCount = progressItems.filter(i => i.state === 'error').length;
+    const items     = run.items || [];
+    const total     = items.length;
+    const okCount   = items.filter(i => i.state === 'done' || i.state === 'skipped').length;
+    const failCount = items.filter(i => i.state === 'error').length;
+    const ingestError    = run.state === 'failed' ? (run.error || 'unknown error') : null;
+    const ingestCanceled = run.state === 'canceled';
+    const imp = run.import || {};
+    const onImportTarget = !imp.target || resolveProject === imp.target;
 
     let title = 'Ingest complete';
     if (ingestError)         title = 'Ingest failed';
@@ -687,34 +552,34 @@ function AtemIngestOverlay({ open, onClose, atemHost, resolveConnected, resolveP
             The ingest stopped before it finished. Details are in the Console.
           </p>
         )}
-        {importToResolve && !ingestError && !ingestCanceled && (
+        {imp.wanted && !ingestError && !ingestCanceled && (
           <>
-            {importState === 'idle' && !resolveConnected && (
+            {imp.state === 'idle' && !resolveConnected && (
               <p className="hint">
-                {importTarget
-                  ? `Connect Resolve with “${importTarget}” open to import. Closing this window skips the import.`
-                  : 'Resolve not connected. Footage wasn’t imported.'}
+                {imp.target
+                  ? `Imports when Resolve connects with “${imp.target}” open. Done skips the import.`
+                  : 'Imports when Resolve connects. Done skips the import.'}
               </p>
             )}
-            {importState === 'idle' && resolveConnected && !onImportTarget && (
+            {imp.state === 'idle' && resolveConnected && !onImportTarget && (
               <p className="notice warning">
-                Open “{importTarget}” in Resolve to import. Closing this window skips the import.
+                Open “{imp.target}” in Resolve to import. Done skips the import.
               </p>
             )}
-            {importState === 'running' && (
+            {(imp.state === 'running' || (imp.state === 'idle' && resolveConnected && onImportTarget)) && (
               <p className="run-loading">
                 <span className="spinner small" />
                 <span>Importing into Resolve…</span>
               </p>
             )}
-            {importState === 'done' && importResult && (
+            {imp.state === 'done' && (
               <p className="run-summary-sub">
-                Imported {importResult.imported} clip{importResult.imported !== 1 ? 's' : ''} into {importBin}{importTarget ? ` in ${importTarget}` : ''}.
-                {importResult.failed ? ` ${importResult.failed} failed.` : ''}
+                Imported {imp.imported} clip{imp.imported !== 1 ? 's' : ''} into {imp.bin}{imp.target ? ` in ${imp.target}` : ''}.
+                {imp.failed ? ` ${imp.failed} failed.` : ''}
               </p>
             )}
-            {importState === 'error' && (
-              <p className="notice error" title={importError || undefined}>
+            {imp.state === 'error' && (
+              <p className="notice error" title={imp.error || undefined}>
                 Couldn’t import the footage into Resolve. Details are in the Console.
               </p>
             )}
@@ -725,6 +590,10 @@ function AtemIngestOverlay({ open, onClose, atemHost, resolveConnected, resolveP
   }
 
   function renderProgress() {
+    if (!run) return null;
+    const ingestDone = run.state !== 'running';
+    const { filesDone, filesTotal, bytesTotal, bytesFinished } = run;
+    const currentProgress = run.current;
     // One bar by bytes: finished files plus the part of the file in flight. Falls back to
     // file counts when the drive reported no sizes.
     const inFlightBytes = !ingestDone && currentProgress && !currentProgress.finished
@@ -737,11 +606,10 @@ function AtemIngestOverlay({ open, onClose, atemHost, resolveConnected, resolveP
       const inFlight = currentProgress?.size > 0 && !currentProgress.finished ? Math.min(1, currentProgress.bytes / currentProgress.size) : 0;
       pct = Math.min(100, Math.floor(((filesDone + inFlight) / filesTotal) * 100));
     }
-    // Time left from the average copy rate so far; waits a few seconds so the first
-    // burst doesn't set it.
-    const r = rateRef.current;
-    const elapsedSec = r.startedAt ? (Date.now() - r.startedAt) / 1000 : 0;
-    const rate = elapsedSec >= 3 && r.copied > 0 ? r.copied / elapsedSec : 0;
+    // Time left from the average copy rate so far (bytes actually copied, from the
+    // first byte on); waits a few seconds so the first burst doesn't set it.
+    const elapsedSec = run.copyStartedAt ? (Date.now() - run.copyStartedAt) / 1000 : 0;
+    const rate = elapsedSec >= 3 && run.copiedBytes > 0 ? run.copiedBytes / elapsedSec : 0;
     const timeLeft = rate > 0 && bytesTotal > 0 ? atemTimeLeft((bytesTotal - doneBytes) / rate) : '';
 
     return (
@@ -771,7 +639,7 @@ function AtemIngestOverlay({ open, onClose, atemHost, resolveConnected, resolveP
         )}
 
         <div className="run-list">
-          {progressItems.map((item, i) => {
+          {(run.items || []).map((item, i) => {
             const st = FILE_STATE[item.state] || FILE_STATE.pending;
             return (
               <div key={i} className={`run-row ${st.dot}`}>
@@ -803,9 +671,8 @@ function AtemIngestOverlay({ open, onClose, atemHost, resolveConnected, resolveP
         <button
           className="tool-close"
           onClick={requestClose}
-          disabled={closeBlocked}
           aria-label="Close"
-          title={ingestRunning ? 'Cancel the ingest to close' : closeBlocked ? 'Importing into Resolve…' : 'Close'}
+          title={ingestRunning ? 'Close (the ingest keeps going)' : 'Close'}
         >
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
             <line x1="18" y1="6" x2="6" y2="18" />
@@ -818,6 +685,9 @@ function AtemIngestOverlay({ open, onClose, atemHost, resolveConnected, resolveP
         {stage === 'browse'    && renderBrowse()}
         {stage === 'configure' && renderConfigure()}
         {stage === 'progress'  && renderProgress()}
+        {stage === 'configure' && startError && (
+          <p className="notice error" title={String(startError)}>The ingest didn’t start. Details are in the Console.</p>
+        )}
       </div>
 
       <footer className="tool-footer tool-footer--form">
@@ -841,20 +711,20 @@ function AtemIngestOverlay({ open, onClose, atemHost, resolveConnected, resolveP
         {stage === 'configure' && (
           <>
             <button className="btn ghost" onClick={() => setStage('browse')}>Back</button>
-            <button className="btn primary" disabled={!canStartIngest} onClick={handleStartIngest}>
-              Start ingest
+            <button className="btn primary" disabled={!canStartIngest || starting} onClick={handleStartIngest}>
+              {starting ? 'Starting…' : 'Start ingest'}
             </button>
           </>
         )}
 
-        {ingestRunning && (
-          <button className="btn danger" onClick={handleCancel} disabled={canceling}>
-            {canceling ? 'Canceling…' : 'Cancel ingest'}
+        {stage === 'progress' && ingestRunning && (
+          <button className="btn danger" onClick={handleCancel} disabled={run.cancelRequested}>
+            {run.cancelRequested ? 'Canceling…' : 'Cancel ingest'}
           </button>
         )}
 
-        {stage === 'progress' && ingestDone && (
-          <button className="btn primary" onClick={requestClose} disabled={closeBlocked}>Done</button>
+        {stage === 'progress' && run && !ingestRunning && (
+          <button className="btn primary" onClick={handleDone} disabled={run.import?.state === 'running'}>Done</button>
         )}
       </footer>
     </div>

@@ -15,6 +15,7 @@ const { LposClient } = require('./workers/lpos_client');
 const { JobsDb } = require('./store/jobs-db');
 const { listSessions: atemListSessions, ingestSessions: atemIngestSessions } = require('./workers/atem_ftp');
 const { createCardIngest } = require('./workers/card_ingest');
+const { createAtemIngestRun } = require('./workers/atem_ingest_run');
 const { createCutThrough } = require('./workers/cut_through');
 const { createGraphics } = require('./workers/graphics');
 const {
@@ -132,7 +133,7 @@ let controlPlane = null;
 let lposClient = null;
 let lposHeartbeatTimer = null;
 let jobsDb = null;
-let atemCancelToken = null; // { canceled: boolean }
+let atemRun = null;         // ATEM ingest run (workers/atem_ingest_run.js)
 let cardIngest = null;      // camera card ingest (workers/card_ingest.js)
 let graphics = null; // Graphics: Remotion overlays — see workers/graphics.js
 let cutThrough = null; // Cut-through (beta) orchestrator — see workers/cut_through.js
@@ -3970,6 +3971,32 @@ app.whenReady().then(() => {
 
   // --- ATEM FTP IPC ---
 
+  function atemRunSummaryText(snap) {
+    if (snap.state === 'canceled') return 'Canceled.';
+    if (snap.state === 'failed') return 'The ingest stopped before it finished.';
+    const ok = snap.items.filter(i => i.state === 'done' || i.state === 'skipped').length;
+    const failed = snap.items.filter(i => i.state === 'error').length;
+    return `${ok} of ${snap.items.length} file${snap.items.length !== 1 ? 's' : ''} ingested.` + (failed ? ` ${failed} failed.` : '');
+  }
+  atemRun = createAtemIngestRun({
+    broadcast: (channel, payload) => BrowserWindow.getAllWindows().forEach(w => w.webContents.send(channel, payload)),
+    jobsDb,
+    ingestSessions: atemIngestSessions,
+    callResolve: (payload) => sendWorkerRequest(payload, WORKERS.resolve),
+    log: (line) => {
+      console.log(line);
+      BrowserWindow.getAllWindows().forEach(w => w.webContents.send('helper-message', line));
+    },
+    // In-app toast covers a focused window; this covers an editor working elsewhere.
+    onRunFinished: (snap) => {
+      if (!snap || !Notification.isSupported()) return;
+      if (win && win.isVisible() && win.isFocused()) return;
+      const n = new Notification({ title: 'ATEM ingest finished', body: atemRunSummaryText(snap) });
+      n.on('click', () => { if (win) { win.show(); win.focus(); } });
+      n.show();
+    }
+  });
+
   ipcMain.handle('atem:list-sessions', async (_, host) => {
     const prefs = controlPlane ? controlPlane.getPreferences() : {};
     const ftpHost = host || prefs.atemFtpHost || '172.20.10.241';
@@ -3996,92 +4023,18 @@ app.whenReady().then(() => {
     return result;
   });
 
-  ipcMain.handle('atem:start-ingest', (_, { host, sessions, destination }) => {
+  // The run (progress + the follow-up Resolve import) lives in main, so the
+  // overlay can close mid-ingest and reopen onto it (workers/atem_ingest_run.js).
+  ipcMain.handle('atem:start-ingest', (_, { host, sessions, destination, importOpts } = {}) => {
     if (!jobsDb) return { ok: false, error: 'DB not available' };
-    if (!host || !sessions?.length || !destination) {
-      return { ok: false, error: 'host, sessions, and destination are required' };
-    }
-
-    // Create DB log entries for each session up-front, then fire ingest async.
-    const logIds = {};
-    for (const session of sessions) {
-      try {
-        logIds[session.name] = jobsDb.createAtemLog(session.name, host, destination, session.fileCount);
-      } catch (err) {
-        console.error('atem:start-ingest createAtemLog error:', err.message);
-      }
-    }
-
-    // Cancel any prior ingest
-    if (atemCancelToken) atemCancelToken.canceled = true;
-    atemCancelToken = { canceled: false };
-    const token = atemCancelToken;
-
-    function broadcastAtem(event) {
-      BrowserWindow.getAllWindows().forEach(w => w.webContents.send('atem-progress', event));
-    }
-
-    // Fire and forget — progress arrives via 'atem-progress' events
-    atemIngestSessions(
-      host,
-      21,
-      sessions,
-      destination,
-      logIds,
-      (event) => {
-        // Mirror DB writes here
-        if (event.type === 'file-done' && jobsDb) {
-          try {
-            jobsDb.markAtemFileDone(
-              event.logId, event.file, event.destPath,
-              event.camInfo?.camNumber ?? null,
-              event.camInfo?.takeNumber ?? null,
-              event.size ?? 0
-            );
-            // Increment files_done on the log
-            const log = jobsDb.listAtemLogs(1, event.session)[0];
-            if (log) jobsDb.updateAtemLog(event.logId, { filesDone: log.files_done + 1 });
-          } catch (_) {}
-        }
-        if ((event.type === 'file-error' || event.type === 'file-skipped') && jobsDb) {
-          try {
-            if (event.type === 'file-error') {
-              jobsDb.markAtemFileFailed(event.logId, event.file, event.error);
-            } else {
-              // Skipped = already on disk; count as done
-              const log = jobsDb.listAtemLogs(1, event.session)[0];
-              if (log) jobsDb.updateAtemLog(event.logId, { filesDone: log.files_done + 1 });
-            }
-          } catch (_) {}
-        }
-        broadcastAtem(event);
-      },
-      token
-    ).then(result => {
-      // Finalize all log entries
-      for (const session of sessions) {
-        if (!jobsDb) break;
-        try {
-          const state = result.ok ? 'completed' : (result.error === 'canceled' ? 'canceled' : 'failed');
-          jobsDb.updateAtemLog(logIds[session.name], {
-            state,
-            finishedAt: Date.now(),
-            error: result.error || null
-          });
-        } catch (_) {}
-      }
-      broadcastAtem({ type: 'ingest-complete', ok: result.ok, error: result.error });
-    }).catch(err => {
-      broadcastAtem({ type: 'ingest-error', error: err.message });
-    });
-
-    return { ok: true, logIds };
+    return atemRun.start({ host, sessions, destination, importOpts });
   });
 
-  ipcMain.handle('atem:cancel-ingest', () => {
-    if (atemCancelToken) atemCancelToken.canceled = true;
-    return { ok: true };
-  });
+  ipcMain.handle('atem:cancel-ingest', () => atemRun.cancel());
+  ipcMain.handle('atem:snapshot', () => ({ ok: true, data: atemRun.snapshot() }));
+  ipcMain.handle('atem:dismiss', () => atemRun.dismiss());
+  ipcMain.handle('atem:set-import', (_, opts) => atemRun.setImport(opts || {}));
+  ipcMain.handle('atem:run-import', () => atemRun.runImport());
 
   ipcMain.handle('atem:ingest-logs', async (_, limit = 30) => {
     if (!jobsDb) return { ok: false, error: 'DB not available' };
@@ -4796,6 +4749,7 @@ app.on('before-quit', () => {
   stopReconcileLoop();
   lposClient = null;
   if (cardIngest) { cardIngest.stopWatching(); cardIngest.cancel(); }
+  if (atemRun) atemRun.cancel();
   if (jobsDb) { jobsDb.close(); jobsDb = null; }
   if (controlPlane) { controlPlane.dispose(); controlPlane = null; }
   Object.values(workers).forEach(stopWorker);

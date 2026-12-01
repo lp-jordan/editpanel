@@ -105,6 +105,42 @@ function cardRunResultText(cr) {
   return `${cr.safe} of ${cr.cardCount} safe to format`;
 }
 
+// ATEM ingest (main-process run snapshot) as a small summary for the Jobs pill
+// and row, or null when there's no run.
+function atemRunOf(snap) {
+  if (!snap || !Array.isArray(snap.items)) return null;
+  const inFlight = snap.state === 'running' && snap.current && !snap.current.finished
+    ? Math.min(snap.current.bytes || 0, snap.current.size || 0) : 0;
+  let pct = 0;
+  if (snap.bytesTotal > 0) pct = Math.floor(Math.min(snap.bytesTotal, snap.bytesFinished + inFlight) / snap.bytesTotal * 100);
+  else if (snap.filesTotal > 0) pct = Math.floor(snap.filesDone / snap.filesTotal * 100);
+  const imp = snap.import || {};
+  return {
+    id: snap.id,
+    state: snap.state,
+    pct: snap.state === 'running' ? Math.min(100, pct) : 100,
+    sessionCount: (snap.sessionNames || []).length,
+    labels: (snap.sessionNames || []).join(', '),
+    canceling: !!snap.cancelRequested,
+    total: snap.items.length,
+    ok: snap.items.filter(i => i.state === 'done' || i.state === 'skipped').length,
+    failed: snap.items.filter(i => i.state === 'error').length,
+    importWanted: !!imp.wanted && snap.state === 'done',
+    importState: imp.state || 'idle',
+    importTarget: imp.target || null,
+    importBin: imp.bin || ''
+  };
+}
+function atemRunResultText(ar) {
+  if (ar.state === 'canceled') return 'Canceled';
+  if (ar.state === 'failed') return 'Failed';
+  if (ar.importWanted && ar.importState === 'running') return 'Importing…';
+  if (ar.importWanted && ar.importState === 'idle') return 'Waiting for Resolve';
+  if (ar.importWanted && ar.importState === 'error') return 'Import failed';
+  if (ar.failed) return `${ar.failed} failed`;
+  return `${ar.ok} of ${ar.total} ingested`;
+}
+
 function jobStatusOf(state) {
   switch (state) {
     case 'succeeded':
@@ -277,7 +313,7 @@ function RenderingExportRow({
 // render reaches a terminal state, the row falls back to the compact display.
 const RENDERING_STATES = new Set(['queued', 'rendering', 'uploading']);
 
-function JobPanel({ open, onClose, focusRequest, dashboard, activeExport, cutThroughRun, cardRun, onOpenCardIngest, exportVersion, onViewResults, onReviewExports, resolveProject, peers = [] }) {
+function JobPanel({ open, onClose, focusRequest, dashboard, activeExport, cutThroughRun, cardRun, onOpenCardIngest, atemRun, onOpenAtemIngest, exportVersion, onViewResults, onReviewExports, resolveProject, peers = [] }) {
   const [runs, setRuns] = React.useState([]);
   const [loadingRuns, setLoadingRuns] = React.useState(false);
   const [recentExports, setRecentExports] = React.useState([]);
@@ -740,6 +776,49 @@ function JobPanel({ open, onClose, focusRequest, dashboard, activeExport, cutThr
                     {cardRun.state === 'running' && (
                       <div className="job-panel-progress-track">
                         <div className="job-panel-progress-fill" style={{ width: `${cardRun.pct}%` }} />
+                      </div>
+                    )}
+                  </div>
+                </section>
+              )}
+
+              {g.live && activeTab === 'all' && atemRun && (
+                <section className="job-panel-section">
+                  <div className={`job-panel-row${atemRun.state === 'running' ? ' active' : ''}`}>
+                    <div className="job-panel-row-top">
+                      <span className="job-panel-name" title={atemRun.labels}>
+                        ATEM · {atemRun.sessionCount} session{atemRun.sessionCount !== 1 ? 's' : ''}
+                      </span>
+                      <div className="job-panel-row-actions">
+                        <span className="job-panel-step-badge">
+                          {atemRun.state === 'running'
+                            ? (atemRun.canceling ? 'Canceling…' : `${atemRun.pct}%`)
+                            : atemRunResultText(atemRun)}
+                        </span>
+                        <button className="btn ghost small" onClick={() => onOpenAtemIngest?.()}>Open</button>
+                        {atemRun.state === 'running' ? (
+                          <button
+                            className="btn danger small"
+                            onClick={() => window.atemAPI?.cancelIngest()}
+                            disabled={atemRun.canceling}
+                          >
+                            Cancel
+                          </button>
+                        ) : atemRun.importState !== 'running' && (
+                          <button
+                            className="job-panel-delete-btn"
+                            onClick={() => window.atemAPI?.dismiss()}
+                            title="Clear from Jobs"
+                            aria-label="Clear from Jobs"
+                          >
+                            {X_ICON}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {atemRun.state === 'running' && (
+                      <div className="job-panel-progress-track">
+                        <div className="job-panel-progress-fill" style={{ width: `${atemRun.pct}%` }} />
                       </div>
                     )}
                   </div>

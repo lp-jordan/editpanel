@@ -286,10 +286,15 @@ contextBridge.exposeInMainWorld('atemAPI', {
   getIngestLogs(limit = 30) {
     return ipcRenderer.invoke('atem:ingest-logs', limit);
   },
-  onProgress(callback) {
-    const handler = (_event, data) => callback(data);
-    ipcRenderer.on('atem-progress', handler);
-    return () => ipcRenderer.removeListener('atem-progress', handler);
+  /** The run held in main (progress, then the report and Resolve import), or null. */
+  snapshot() { return ipcRenderer.invoke('atem:snapshot'); },
+  dismiss() { return ipcRenderer.invoke('atem:dismiss'); },
+  setImport(opts) { return ipcRenderer.invoke('atem:set-import', opts); },
+  runImport() { return ipcRenderer.invoke('atem:run-import'); },
+  onUpdate(callback) {
+    const handler = (_event, snap) => callback(snap);
+    ipcRenderer.on('atem-ingest:update', handler);
+    return () => ipcRenderer.removeListener('atem-ingest:update', handler);
   }
 });
 
