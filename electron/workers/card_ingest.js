@@ -583,7 +583,7 @@ function createCardIngest({ broadcast, jobsDb, utilityProcess, log = () => {}, o
 
     const id = `ci-${Date.now()}`;
     run = {
-      id, state: 'running', startedAt: Date.now(), finishedAt: null, cancelRequested: false,
+      id, state: 'running', startedAt: Date.now(), finishedAt: null, cancelRequested: false, paused: false,
       cards: checked.map(c => ({
         root: c.root, label: c.label, formats: c.formats, dest: c.dest, stillDest: c.stillDest, state: 'running',
         files: c.files.map(f => ({
@@ -635,7 +635,27 @@ function createCardIngest({ broadcast, jobsDb, utilityProcess, log = () => {}, o
   function cancel() {
     if (!run || run.state !== 'running') return { ok: false };
     run.cancelRequested = true;
+    run.paused = false;
     for (const child of children) { try { child.postMessage({ type: 'cancel' }); } catch (_) {} }
+    pushUpdate(true);
+    return { ok: true };
+  }
+
+  /** Pause/resume the copy processes (they hold between chunks). */
+  function pause() {
+    if (!run || run.state !== 'running' || run.paused || run.cancelRequested) return { ok: false };
+    run.paused = true;
+    for (const child of children) { try { child.postMessage({ type: 'pause' }); } catch (_) {} }
+    log('[Cards] ingest paused');
+    pushUpdate(true);
+    return { ok: true };
+  }
+  function resume() {
+    if (!run || run.state !== 'running' || !run.paused) return { ok: false };
+    run.paused = false;
+    speedSamples = [];   // the paused stretch shouldn't drag the speed down
+    for (const child of children) { try { child.postMessage({ type: 'resume' }); } catch (_) {} }
+    log('[Cards] ingest resumed');
     pushUpdate(true);
     return { ok: true };
   }
@@ -654,7 +674,7 @@ function createCardIngest({ broadcast, jobsDb, utilityProcess, log = () => {}, o
     listCards: () => cards,
     thumbnail, deepScan, cancelDeepScan,
     refresh: async () => { await poll(); return cards; },
-    check, startIngest, cancel, dismiss, snapshot
+    check, startIngest, cancel, pause, resume, dismiss, snapshot
   };
 }
 

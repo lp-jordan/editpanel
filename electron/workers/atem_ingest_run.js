@@ -10,6 +10,7 @@
  * Snapshot (broadcast on 'atem-ingest:update', null after dismiss):
  *   { id, state: 'running'|'done'|'failed'|'canceled', host, destination,
  *     sessionNames, startedAt, finishedAt, error, cancelRequested,
+ *     paused, pausedAt, pausedMs (time spent paused, left out of the copy rate),
  *     items: [{ session, file, size, state, camInfo, destPath, error }],
  *     filesTotal, filesDone, bytesTotal, bytesFinished,
  *     current: { session, file, bytes, size, finished } | null,
@@ -105,6 +106,7 @@ function createAtemIngestRun({ broadcast, jobsDb = null, ingestSessions, callRes
   }
 
   function finish(state, error, logIds) {
+    if (run.paused) { run.pausedMs += Date.now() - run.pausedAt; run.paused = false; run.pausedAt = null; }
     run.state = state;
     run.error = error || null;
     run.finishedAt = Date.now();
@@ -141,6 +143,7 @@ function createAtemIngestRun({ broadcast, jobsDb = null, ingestSessions, callRes
       state: 'running', host, destination,
       sessionNames: sessions.map(s => s.name),
       startedAt: Date.now(), finishedAt: null, error: null, cancelRequested: false,
+      paused: false, pausedAt: null, pausedMs: 0,
       items,
       filesTotal: items.length, filesDone: 0,
       bytesTotal: items.reduce((n, i) => n + i.size, 0), bytesFinished: 0,
@@ -152,7 +155,7 @@ function createAtemIngestRun({ broadcast, jobsDb = null, ingestSessions, callRes
         state: 'idle', imported: 0, failed: 0, error: null
       }
     };
-    token = { canceled: false };
+    token = { canceled: false, paused: false, interrupt: null };
     const myRun = run;
     const myToken = token;
     log(`[ATEM] Ingesting ${items.length} file${items.length !== 1 ? 's' : ''} into ${destination}…`);
@@ -174,8 +177,29 @@ function createAtemIngestRun({ broadcast, jobsDb = null, ingestSessions, callRes
   function cancel() {
     if (!run || run.state !== 'running') return { ok: false };
     run.cancelRequested = true;
-    if (token) token.canceled = true;
+    if (token) { token.canceled = true; token.paused = false; token.interrupt?.(); }   // stops mid-file
     log('[ATEM] Canceling ingest…');
+    pushUpdate(true);
+    return { ok: true };
+  }
+
+  /** Pause drops the FTP connection; resume reconnects and carries on from the bytes on disk. */
+  function pause() {
+    if (!run || run.state !== 'running' || run.paused || run.cancelRequested) return { ok: false };
+    run.paused = true;
+    run.pausedAt = Date.now();
+    if (token) { token.paused = true; token.interrupt?.(); }
+    log('[ATEM] Ingest paused.');
+    pushUpdate(true);
+    return { ok: true };
+  }
+  function resume() {
+    if (!run || run.state !== 'running' || !run.paused) return { ok: false };
+    run.pausedMs += Date.now() - run.pausedAt;
+    run.paused = false;
+    run.pausedAt = null;
+    if (token) token.paused = false;
+    log('[ATEM] Ingest resumed.');
     pushUpdate(true);
     return { ok: true };
   }
@@ -237,7 +261,7 @@ function createAtemIngestRun({ broadcast, jobsDb = null, ingestSessions, callRes
     return { ok: myRun.import.state === 'done' };
   }
 
-  return { start, cancel, dismiss, setImport, runImport, snapshot };
+  return { start, cancel, pause, resume, dismiss, setImport, runImport, snapshot };
 }
 
 module.exports = { createAtemIngestRun };

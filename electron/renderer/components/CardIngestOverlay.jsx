@@ -738,6 +738,7 @@ function CardIngestOverlay({ open, onClose, resolveConnected, resolveProject, on
             <span className="ci-overall-meta">{ciBytes(run.copyBytes)} of {ciBytes(run.bytesTotal)}</span>
             <span className="ci-overall-meta ci-push">
               {run.cancelRequested ? 'Canceling…'
+                : run.paused ? 'Paused'
                 : run.speed > 0 ? `${ciBytes(run.speed / 2)}/s · about ${ciDuration(left)} left` : 'Starting…'}
             </span>
           </div>
@@ -900,7 +901,7 @@ function CardIngestOverlay({ open, onClose, resolveConnected, resolveProject, on
     : running ? 'Card ingest'
     : run.state === 'canceled' ? 'Ingest canceled' : 'Ingest complete';
   const subtitle = !run ? (cards.length ? `${cards.length} card${cards.length !== 1 ? 's' : ''}` : '')
-    : running ? `Copying ${run.cards.length} card${run.cards.length !== 1 ? 's' : ''}`
+    : running ? `${run.paused ? 'Paused' : 'Copying'} ${run.cards.length} card${run.cards.length !== 1 ? 's' : ''}`
     : run.finishedAt ? ciDuration(run.finishedAt - run.startedAt) : '';
 
   return (
@@ -958,6 +959,13 @@ function CardIngestOverlay({ open, onClose, resolveConnected, resolveProject, on
         {running && (
           <>
             <span className="tool-footer-status">Started {new Date(run.startedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span>
+            <button
+              className="btn ghost"
+              onClick={() => (run.paused ? window.cardIngestAPI.resume() : window.cardIngestAPI.pause())}
+              disabled={run.cancelRequested}
+            >
+              {run.paused ? 'Resume' : 'Pause'}
+            </button>
             <button className="btn danger" onClick={() => window.cardIngestAPI.cancel()} disabled={run.cancelRequested}>
               {run.cancelRequested ? 'Canceling…' : 'Cancel'}
             </button>

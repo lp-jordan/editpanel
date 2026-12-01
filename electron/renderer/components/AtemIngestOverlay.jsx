@@ -608,7 +608,8 @@ function AtemIngestOverlay({ open, onClose, atemHost, resolveConnected, resolveP
     }
     // Time left from the average copy rate so far (bytes actually copied, from the
     // first byte on); waits a few seconds so the first burst doesn't set it.
-    const elapsedSec = run.copyStartedAt ? (Date.now() - run.copyStartedAt) / 1000 : 0;
+    const pausedMs = (run.pausedMs || 0) + (run.paused && run.pausedAt ? Date.now() - run.pausedAt : 0);
+    const elapsedSec = run.copyStartedAt ? (Date.now() - run.copyStartedAt - pausedMs) / 1000 : 0;
     const rate = elapsedSec >= 3 && run.copiedBytes > 0 ? run.copiedBytes / elapsedSec : 0;
     const timeLeft = rate > 0 && bytesTotal > 0 ? atemTimeLeft((bytesTotal - doneBytes) / rate) : '';
 
@@ -618,7 +619,7 @@ function AtemIngestOverlay({ open, onClose, atemHost, resolveConnected, resolveP
           <div className="run-progress">
             <p className="run-progress-line">
               <span className="atem-progress-pct">{pct}%</span>
-              <span>{timeLeft || 'Estimating time…'}</span>
+              <span>{run.cancelRequested ? 'Canceling…' : run.paused ? 'Paused' : (timeLeft || 'Estimating time…')}</span>
             </p>
             <p className="run-progress-line">
               <span>{filesDone} / {filesTotal} files</span>
@@ -715,6 +716,16 @@ function AtemIngestOverlay({ open, onClose, atemHost, resolveConnected, resolveP
               {starting ? 'Starting…' : 'Start ingest'}
             </button>
           </>
+        )}
+
+        {stage === 'progress' && ingestRunning && (
+          <button
+            className="btn ghost"
+            onClick={() => (run.paused ? window.atemAPI?.resume() : window.atemAPI?.pause())}
+            disabled={run.cancelRequested}
+          >
+            {run.paused ? 'Resume' : 'Pause'}
+          </button>
         )}
 
         {stage === 'progress' && ingestRunning && (

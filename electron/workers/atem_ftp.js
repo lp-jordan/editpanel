@@ -219,24 +219,56 @@ async function listSessions(host, port = DEFAULT_PORT, onLog = null) {
  * Calls onProgress({ type, session, file, fileIndex, fileTotal, logId, camInfo?, destPath?, error? })
  * after each significant event.
  *
+ * cancelToken: { canceled, paused, interrupt? }. This sets `interrupt` to a
+ * function that drops the FTP connection, so Pause and Cancel take effect
+ * mid-file. A paused file resumes from its size on disk (REST) once `paused`
+ * goes false; a canceled one is deleted (no half clip left in the folder).
+ *
  * Returns { ok, error? }
  */
-async function ingestSessions(host, port = DEFAULT_PORT, sessions, destination, logIds, onProgress, cancelToken) {
-  const client = makeClient();
+async function ingestSessions(host, port = DEFAULT_PORT, sessions, destination, logIds, onProgress, cancelToken, opts = {}) {
+  const makeFtp = opts.makeClient || makeClient;
+  const waitMs = opts.pollMs || 200;
+  let client = null;
+  let fileOffset = 0;     // where the current download started in the file (resume)
+  let overallBase = 0;    // bytes copied over earlier connections
+  let lastOverall = 0;
 
-  client.trackProgress(info => {
-    // Per-byte progress on the currently downloading file — forward to caller
-    onProgress({ type: 'file-bytes', bytes: info.bytes, bytesTotal: info.bytesOverall });
-  });
+  function connectNew() {
+    if (client) { overallBase += lastOverall; lastOverall = 0; client.close(); }
+    client = makeFtp();
+    client.trackProgress(info => {
+      lastOverall = info.bytesOverall;
+      // Per-byte progress on the currently downloading file — forward to caller
+      onProgress({ type: 'file-bytes', bytes: fileOffset + info.bytes, bytesTotal: overallBase + info.bytesOverall });
+    });
+    return client.access({ host, port, user: '', password: '' });
+  }
+  cancelToken.interrupt = () => { try { if (client) client.close(); } catch (_) {} };
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  async function waitWhilePaused() {
+    while (cancelToken.paused && !cancelToken.canceled) await sleep(waitMs);
+  }
+  /** After a pause, reconnect (the old connection was dropped or may have timed out). */
+  async function ensureConnected() {
+    if (!client || client.closed) await connectNew();
+  }
 
   try {
-    await client.access({ host, port, user: '', password: '' });
+    for (;;) {
+      try { await connectNew(); break; } catch (err) {
+        if (cancelToken.canceled) return { ok: false, error: 'canceled' };
+        if (!cancelToken.paused) throw err;
+        await waitWhilePaused();   // paused while connecting: try again on resume
+      }
+    }
 
     for (const session of sessions) {
       const logId = logIds[session.name];
       const sessionDest = path.join(destination, session.name);
 
       for (let i = 0; i < session.files.length; i++) {
+        if (cancelToken.paused) await waitWhilePaused();
         if (cancelToken.canceled) {
           return { ok: false, error: 'canceled' };
         }
@@ -272,7 +304,23 @@ async function ingestSessions(host, port = DEFAULT_PORT, sessions, destination, 
         try {
           fs.mkdirSync(fileDestDir, { recursive: true });
           const remotePath = `${session.ftpVideoPath}/${file.name}`;
-          await client.downloadTo(fileDestPath, remotePath);
+          let startAt = 0;
+          for (;;) {
+            try {
+              await ensureConnected();
+              fileOffset = startAt;
+              await client.downloadTo(fileDestPath, remotePath, startAt);
+              break;
+            } catch (err) {
+              if (cancelToken.canceled) throw err;
+              if (!cancelToken.paused) throw err;
+              // Paused mid-file: hold, then carry on from what's on disk.
+              await waitWhilePaused();
+              if (cancelToken.canceled) throw err;
+              try { startAt = fs.statSync(fileDestPath).size; } catch (_) { startAt = 0; }
+              if (file.size > 0 && startAt > file.size) startAt = 0;
+            }
+          }
 
           onProgress({
             type:       'file-done',
@@ -286,6 +334,10 @@ async function ingestSessions(host, port = DEFAULT_PORT, sessions, destination, 
             size:       file.size
           });
         } catch (err) {
+          if (cancelToken.canceled) {
+            try { fs.unlinkSync(fileDestPath); } catch (_) {}
+            return { ok: false, error: 'canceled' };
+          }
           onProgress({
             type:      'file-error',
             session:   session.name,
@@ -301,10 +353,14 @@ async function ingestSessions(host, port = DEFAULT_PORT, sessions, destination, 
 
     return { ok: true };
   } catch (err) {
+    if (cancelToken.canceled) return { ok: false, error: 'canceled' };
     return { ok: false, error: err.message };
   } finally {
-    client.trackProgress(); // clear tracker
-    client.close();
+    cancelToken.interrupt = null;
+    if (client) {
+      client.trackProgress(); // clear tracker
+      client.close();
+    }
   }
 }
 

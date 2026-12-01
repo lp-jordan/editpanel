@@ -89,5 +89,26 @@ const tick = () => new Promise(r => setTimeout(r, 5));
     assert.strictEqual(r.snapshot().import.state, 'error');
     assert.strictEqual(r.snapshot().import.error, 'wrong project');
   }
+  // 4. Pause/resume: snapshot flags, paused time kept out of the rate; cancel clears pause.
+  {
+    let release;
+    const gate = () => new Promise(r => { release = r; });
+    const r = createAtemIngestRun({ broadcast: () => {}, ingestSessions: fakeIngest({ gate }), callResolve: async () => ({ ok: true }) });
+    r.start({ host: 'h', sessions, destination: '/out' });
+    await tick();
+    assert.strictEqual(r.pause().ok, true);
+    assert.strictEqual(r.pause().ok, false, 'already paused');
+    assert.strictEqual(r.snapshot().paused, true);
+    await new Promise(res => setTimeout(res, 30));
+    assert.strictEqual(r.resume().ok, true);
+    assert.ok(r.snapshot().pausedMs >= 25 && !r.snapshot().paused);
+    r.pause();
+    r.cancel();
+    assert.strictEqual(r.snapshot().paused, true, 'pause flag kept until the run ends');
+    release();
+    await tick();
+    assert.strictEqual(r.snapshot().state, 'canceled');
+    assert.strictEqual(r.snapshot().paused, false);
+  }
   console.log('atem ingest run: ok');
 })().catch((err) => { console.error(err); process.exit(1); });

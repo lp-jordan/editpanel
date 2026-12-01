@@ -95,6 +95,7 @@ function cardRunOf(snap) {
     cardCount: snap.cards.length,
     labels: snap.cards.map(c => c.label).filter(Boolean).join(', '),
     canceling: !!snap.cancelRequested,
+    paused: !!snap.paused,
     failed: reports.reduce((n, r) => n + (r.failed || 0), 0),
     safe: reports.filter(r => r.safeToFormat).length
   };
@@ -122,6 +123,7 @@ function atemRunOf(snap) {
     sessionCount: (snap.sessionNames || []).length,
     labels: (snap.sessionNames || []).join(', '),
     canceling: !!snap.cancelRequested,
+    paused: !!snap.paused,
     total: snap.items.length,
     ok: snap.items.filter(i => i.state === 'done' || i.state === 'skipped').length,
     failed: snap.items.filter(i => i.state === 'error').length,
@@ -749,10 +751,19 @@ function JobPanel({ open, onClose, focusRequest, dashboard, activeExport, cutThr
                       <div className="job-panel-row-actions">
                         <span className="job-panel-step-badge">
                           {cardRun.state === 'running'
-                            ? (cardRun.canceling ? 'Canceling…' : `${cardRun.pct}%`)
+                            ? (cardRun.canceling ? 'Canceling…' : cardRun.paused ? `Paused · ${cardRun.pct}%` : `${cardRun.pct}%`)
                             : cardRunResultText(cardRun)}
                         </span>
                         <button className="btn ghost small" onClick={() => onOpenCardIngest?.()}>Open</button>
+                        {cardRun.state === 'running' && (
+                          <button
+                            className="btn ghost small"
+                            onClick={() => (cardRun.paused ? window.cardIngestAPI?.resume() : window.cardIngestAPI?.pause())}
+                            disabled={cardRun.canceling}
+                          >
+                            {cardRun.paused ? 'Resume' : 'Pause'}
+                          </button>
+                        )}
                         {cardRun.state === 'running' ? (
                           <button
                             className="btn danger small"
@@ -792,10 +803,19 @@ function JobPanel({ open, onClose, focusRequest, dashboard, activeExport, cutThr
                       <div className="job-panel-row-actions">
                         <span className="job-panel-step-badge">
                           {atemRun.state === 'running'
-                            ? (atemRun.canceling ? 'Canceling…' : `${atemRun.pct}%`)
+                            ? (atemRun.canceling ? 'Canceling…' : atemRun.paused ? `Paused · ${atemRun.pct}%` : `${atemRun.pct}%`)
                             : atemRunResultText(atemRun)}
                         </span>
                         <button className="btn ghost small" onClick={() => onOpenAtemIngest?.()}>Open</button>
+                        {atemRun.state === 'running' && (
+                          <button
+                            className="btn ghost small"
+                            onClick={() => (atemRun.paused ? window.atemAPI?.resume() : window.atemAPI?.pause())}
+                            disabled={atemRun.canceling}
+                          >
+                            {atemRun.paused ? 'Resume' : 'Pause'}
+                          </button>
+                        )}
                         {atemRun.state === 'running' ? (
                           <button
                             className="btn danger small"

@@ -17,6 +17,7 @@
     "test:cut-through": "node scripts/test-cut-through.js",
     "test:card-retry": "node scripts/test-card-ingest-retry.js",
     "test:atem-run": "node scripts/test-atem-ingest-run.js",
+    "test:ingest-pause": "node scripts/test-ingest-pause.js",
     "test:batch-watch": "node scripts/test-batch-watch.js",
     "test:slate-shift": "node scripts/test-slate-shift.js",
     "test:narration-parts": "node scripts/test-narration-parts.js",

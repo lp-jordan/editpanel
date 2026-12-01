@@ -1177,9 +1177,9 @@ function App() {
                 : cutThroughRun
                 ? `Cut-through: ${cutThroughRun.step}${cutThroughRun.pct != null ? ` ${cutThroughRun.pct}%` : ''}`
                 : cardRunning
-                ? `Cards ${cardRun.pct}%`
+                ? `Cards ${cardRun.paused ? 'paused' : `${cardRun.pct}%`}`
                 : atemRunning
-                ? `ATEM ${atemRun.pct}%`
+                ? `ATEM ${atemRun.paused ? 'paused' : `${atemRun.pct}%`}`
                 : exportQueued
                 ? 'Export queued'
                 : 'Jobs'}

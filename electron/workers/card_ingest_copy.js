@@ -24,6 +24,7 @@
  * In:  { type: 'start', runId, dest, files: [{ index, dest?, src, name, size, sample, mtimeMs }] }
  *      (a file's own `dest` wins — stills can go to a different folder)
  *      { type: 'cancel' }
+ *      { type: 'pause' } / { type: 'resume' }   (stops between 8 MB chunks; files stay open)
  * Out: { type: 'file-start', index, destName }
  *      { type: 'bytes', index, phase: 'copy'|'verify', bytes }
  *      { type: 'file-done', index, status: 'copied'|'on-nas', destName, destPath, hash }
@@ -52,6 +53,7 @@ function onMessage(fn) {
 }
 
 let canceled = false;
+let paused = false;
 let runId = 'run';
 class Canceled extends Error {}
 
@@ -85,6 +87,10 @@ async function reserve(dest, file) {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Hold here while paused; Cancel ends the wait. */
+async function waitWhilePaused() {
+  while (paused && !canceled) await sleep(200);
+}
 const gb = (n) => `${(n / 1e9).toFixed(1)} GB`;
 
 /** Where a failure happened, in words: "Reading the card at 12.3 of 45.3 GB: …". */
@@ -106,6 +112,7 @@ async function hashThrough(readPath, size, index, phase, writeFh, test = {}) {
   let tries = 0;
   try {
     while (done < size) {
+      if (paused) await waitWhilePaused();
       if (canceled) throw new Canceled();
       let bytesRead;
       try {
@@ -193,6 +200,7 @@ async function run({ runId: id, dest, files }) {
     }
   }
   for (const file of files) {
+    if (paused) await waitWhilePaused();
     if (canceled) break;
     const dir = file.dest || dest;
     if (destError.has(dir)) {
@@ -214,6 +222,8 @@ module.exports = { hashThrough };            // for scripts/test-card-ingest-ret
 onMessage((msg) => {
   if (!msg || typeof msg !== 'object') return;
   if (msg.type === 'cancel') canceled = true;
+  if (msg.type === 'pause') paused = true;
+  if (msg.type === 'resume') paused = false;
   if (msg.type === 'start') {
     run(msg).catch((err) => {
       send({ type: 'fatal', error: err.message || String(err) });
