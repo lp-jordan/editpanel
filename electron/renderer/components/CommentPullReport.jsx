@@ -293,7 +293,18 @@ function CommentPullReport({ jobId, run, onClose, resolveProject, resolveConnect
     }
 
     window.resultsAPI.getItems(jobId)
-      .then(res => setItems(res?.data ?? []))
+      .then(res => {
+        const rows = res?.data ?? [];
+        setItems(rows);
+        // Done/reopened state saved on the report by earlier Mark done / Reopen.
+        const saved = {};
+        for (const it of rows) {
+          for (const [cid, done] of Object.entries(it.item_data?.completed || {})) {
+            saved[cid] = done ? 'completed' : 'open';
+          }
+        }
+        setCompletionState(saved);
+      })
       .catch(() => setItems([]))
       .finally(() => setLoading(false));
   }, [jobId]);
@@ -399,6 +410,7 @@ function CommentPullReport({ jobId, run, onClose, resolveProject, resolveConnect
         commentId:   cid,
         completed,
         timelineUid: timeline.timelineUid,
+        reportJobId: jobId,
       });
       if (res?.ok) {
         setCompletionState(prev => ({ ...prev, [cid]: completed ? 'completed' : 'open' }));

@@ -385,6 +385,24 @@ class JobsDb {
   }
 
   /**
+   * Record a comment's done/reopened state on a saved Pull Comments report
+   * item, so the report shows it after a restart. Stored in item_data.completed
+   * as { [commentId]: boolean }; the item's own state is left alone.
+   */
+  setItemCommentCompleted(jobId, itemKey, commentId, completed) {
+    const row = this.db.prepare(
+      `SELECT item_data_json FROM result_items WHERE job_id = ? AND item_key = ?`
+    ).get(jobId, itemKey);
+    if (!row) return { ok: false, error: 'item not found' };
+    const data = row.item_data_json ? JSON.parse(row.item_data_json) : {};
+    data.completed = { ...(data.completed || {}), [commentId]: !!completed };
+    this.db.prepare(
+      `UPDATE result_items SET item_data_json = ? WHERE job_id = ? AND item_key = ?`
+    ).run(JSON.stringify(data), jobId, itemKey);
+    return { ok: true };
+  }
+
+  /**
    * Mark an item as skipped.
    */
   skipItem(jobId, itemKey) {

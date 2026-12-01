@@ -3776,7 +3776,7 @@ app.whenReady().then(() => {
     if (!lposClient || !lposClient.isConfigured()) {
       return { ok: false, error: 'LPOS not configured' };
     }
-    const { projectId, assetId, commentId, completed, timelineUid } = payload;
+    const { projectId, assetId, commentId, completed, timelineUid, reportJobId } = payload;
     if (typeof projectId !== 'string' || !projectId)  return { ok: false, error: 'projectId is required' };
     if (typeof assetId   !== 'string' || !assetId)    return { ok: false, error: 'assetId is required' };
     if (typeof commentId !== 'string' || !commentId)  return { ok: false, error: 'commentId is required' };
@@ -3803,6 +3803,17 @@ app.whenReady().then(() => {
         const d = (res && res.data) || {};
         localMarkerDeleted = !!d.deleted;
       } catch (_) { /* non-fatal */ }
+    }
+
+    // Remember it on the saved Pull Comments report so reopening the report
+    // (e.g. after a restart) still shows it done. Report items are keyed by
+    // timelineUid.
+    if (jobsDb && typeof reportJobId === 'string' && reportJobId && typeof timelineUid === 'string' && timelineUid) {
+      try {
+        jobsDb.setItemCommentCompleted(reportJobId, timelineUid, commentId, completed);
+      } catch (err) {
+        console.warn('[comments:set-completed] could not save to report:', err?.message || err);
+      }
     }
 
     return {
