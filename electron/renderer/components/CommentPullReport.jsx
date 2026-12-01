@@ -441,7 +441,15 @@ function CommentPullReport({ jobId, run, onClose, resolveProject, resolveConnect
         reportJobId: jobId,
       });
       if (res?.ok) {
-        setCompletionState(prev => ({ ...prev, [cid]: completed ? 'completed' : 'open' }));
+        setCompletionState(prev => {
+          const next = { ...prev, [cid]: completed ? 'completed' : 'open' };
+          // Last open comment on this timeline just got marked done: collapse it.
+          // (Idempotent, so safe inside the updater.)
+          if (completed && isTimelineDone(timeline, next)) {
+            setExpanded(e => (e[timeline.timelineUid] ? { ...e, [timeline.timelineUid]: false } : e));
+          }
+          return next;
+        });
       } else {
         raw = res?.error || 'set-completed failed';
       }
