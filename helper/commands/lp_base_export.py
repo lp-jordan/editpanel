@@ -4,6 +4,31 @@ import time
 
 DEFAULT_EXPORT_PRESET_NAME = "General LP Export"
 DEFAULT_EXPORT_BIN_NAME = "EXPORT"
+# Audio-only exports load this Resolve render preset when it exists: MP3 / MP3,
+# Best, 320 kb/s, 48000, Bus 1 (Stereo). Resolve's scripting API can't set the
+# audio bitrate, so the exact settings come from the saved preset.
+AUDIO_ONLY_PRESET_NAME = "LP Audio MP3"
+
+
+def _mp3_format(project: Any):
+    """(format, codec) for MP3 from what this Resolve offers, else (None, None)."""
+    try:
+        formats = project.GetRenderFormats() or {}
+    except Exception:
+        formats = {}
+    fmt = next((ext for label, ext in formats.items()
+                if "mp3" in str(ext).lower() or "mp3" in str(label).lower()), None)
+    if fmt is None:
+        return None, None
+    try:
+        codecs = project.GetRenderCodecs(fmt) or {}
+    except Exception:
+        codecs = {}
+    codec = next((val for label, val in codecs.items()
+                  if "mp3" in str(val).lower() or "mp3" in str(label).lower()), None)
+    if codec is None and codecs:
+        codec = list(codecs.values())[0]
+    return fmt, codec
 
 
 def _capture_timeline_metadata(timeline: Any, project_name: Optional[str]) -> Dict[str, Any]:
@@ -157,14 +182,25 @@ def handle_lp_base_export(payload: Dict[str, Any]) -> Dict[str, Any]:
         bitrate_preset = make_bitrate_preset(rh.resolve, project, export_preset_name, video_bitrate_kbps, rh.log)
     queue_preset = bitrate_preset or export_preset_name
 
-    # Audio only: the LP presets are H.264, which Resolve won't queue with video
-    # off. Render WAV / linear PCM instead (same pick as Cut-through Score).
+    # Audio only: the LP video presets are H.264, which Resolve won't queue with
+    # video off. Use the saved MP3 preset; without it, set MP3 / 48000 directly
+    # (bitrate is then whatever Resolve defaults to).
     audio_only = export_video is False
     audio_fmt = audio_codec = None
     if audio_only:
-        from .cut_through import _audio_format
-        audio_fmt, audio_codec = _audio_format(project)
-        rh.log(f"Audio only: rendering {audio_fmt}/{audio_codec}.")
+        try:
+            presets = list(project.GetRenderPresetList() or [])
+        except Exception:
+            presets = []
+        if AUDIO_ONLY_PRESET_NAME in presets:
+            queue_preset = export_preset_name = AUDIO_ONLY_PRESET_NAME
+            rh.log(f"Audio only: using preset '{AUDIO_ONLY_PRESET_NAME}'.")
+        else:
+            audio_fmt, audio_codec = _mp3_format(project)
+            if audio_fmt is None:
+                raise RuntimeError(f"Audio only needs MP3: save a Resolve render preset named '{AUDIO_ONLY_PRESET_NAME}'.")
+            rh.log(f"Audio only: no '{AUDIO_ONLY_PRESET_NAME}' preset, so rendering {audio_fmt}/{audio_codec} at 48000 "
+                   f"with Resolve's default bitrate. Save that preset for 320 kb/s.")
 
     failures: List[str] = []
     try:
@@ -196,6 +232,8 @@ def handle_lp_base_export(payload: Dict[str, Any]) -> Dict[str, Any]:
                     rh.log(f"Error: Resolve rejected {audio_fmt}/{audio_codec} for '{timeline_name}'.")
                     failures.append(f"{timeline_name}: Resolve rejected {audio_fmt}/{audio_codec}")
                     continue
+                if not project.SetRenderSettings({"AudioSampleRate": 48000}):
+                    rh.log(f"Warning: Resolve rejected sample rate 48000 for '{timeline_name}'.")
 
             # Video/audio toggles in their own call so a rejection can't void the
             # destination override below.
