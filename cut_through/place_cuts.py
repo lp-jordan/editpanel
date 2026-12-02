@@ -62,6 +62,7 @@ MIN_SHOT = 60                              # 2.5 s
 OPEN_WIDE = 96                             # the opening wide holds ~4 s
 HEAD, TAIL = 18, 24                        # frames kept before the first / after the last word
 BEAT = 6                                   # extra air after a finished thought (Claude's `beats`; Jordan: 5–6 fr)
+STRAY_GAP_SEC, STRAY_DB, STRAY_RUN = 1.4, 15, 2    # stray word: gap after it (s), dB under speech, most in a row
 
 
 def fit_angles(pieces, angles, hold=72, w_short=3, w_cut=24, allowed=None, nocut=frozenset()):
@@ -233,6 +234,49 @@ def main(argv) -> None:
     def sound(f):
         return lvl(f) > THR
 
+    # A stray word (Chad Volkert review, 2026-12-02): after a silence or a removed retake, the aligner
+    # can stamp the first word of the real start at the start of the quiet before it ("Growing" 270 s
+    # ahead of "up in Buffalo"). The plan then kept ~1 s of dead air around it and hard-cut to the
+    # real start (an orphan opening shot), or the scrap rule gave back the pause trim (dead air kept).
+    # A word with nothing heard under it (no frame within STRAY_DB of speech) and a long gap after it
+    # is moved to just before the next word, where it was said. One or two in a row move together
+    # ("When I"); a longer quiet run is a quiet passage, not strays, and stays. The moved word gets a
+    # 1-frame slot: the waveform (before_sound) finds the real onset in the frames before the next word.
+    given = json.load(open(o["removals"], encoding="utf-8")) if o.get("removals") else None
+    moved, first_moved = {}, None
+    if LV and len(W) > 1:
+        gap_min = round(STRAY_GAP_SEC * fps)
+        old_first = W[0]["s"]
+        run = []                                         # (index, original word) of the current chain
+
+        def end_run():
+            if len(run) > STRAY_RUN:
+                for j, w0 in run:
+                    W[j] = w0
+            else:
+                for j, w0 in run:
+                    moved[w0["s"]] = W[j]["s"]
+            run.clear()
+        for i in range(len(W) - 2, -1, -1):
+            w, nx = W[i], W[i + 1]
+            if nx["s"] - w["e"] <= gap_min or \
+                    max(lvl(f) for f in range(int(w["s"]), int(math.ceil(w["e"])) + 1)) >= speech_db - STRAY_DB:
+                end_run()
+                continue
+            if run and run[-1][0] != i + 1:
+                end_run()
+            run.append((i, w))
+            W[i] = {**w, "s": nx["s"] - 2, "e": nx["s"] - 1, "moved_from": w["s"]}
+        end_run()
+        W.sort(key=lambda w: w["s"])
+        if moved:
+            # removal anchors that pointed at a moved word follow it
+            for r in (given or {}).get("removals") or []:
+                if r.get("next_start") in moved:
+                    r["next_start"] = moved[r["next_start"]]
+            if W[0]["s"] > old_first:
+                first_moved = (old_first, int(W[0]["s"]))
+
     def after_sound(prev_end, limit, pad):
         """First frame of the cut after kept audio: `pad` frames after its last sound."""
         last = None
@@ -312,7 +356,6 @@ def main(argv) -> None:
 
     # removals=<file>: the edit decisions come from Claude (cut_through_claude.js) as frame
     # spans (word anchors for the waveform placement beside them); pauses, picture and audio run here
-    given = json.load(open(o["removals"], encoding="utf-8")) if o.get("removals") else None
     # the delivery's join shape (scripted, Jordan's edits 2026-11-09: ~10 fr after the outgoing word,
     # ~2 before the incoming one); other deliveries keep 3 and 3, and split a pause evenly
     air = (given or {}).get("pauses") or {}
@@ -325,6 +368,8 @@ def main(argv) -> None:
         return any(abs(word_end - x) < 1.5 for x in beat_ends)
     if given:
         start, end = given["start"], given["end"]
+    if first_moved and start >= first_moved[0] - HEAD - 6:   # the head was set by a stray first word
+        start = max(start, first_moved[1] - HEAD)
 
     spans = [{"from": a, "to": b, "why": "editorial (listed)"} for a, b in cuts]
     spans += [{"from": a, "to": b, "why": "pause (second pass)"} for a, b in trims if b > a]
@@ -823,6 +868,8 @@ def main(argv) -> None:
     kinds = Counter(r["why"].split(" ")[0] for r in merged)
     print(f"{len(video)} picture pieces, {len(merged)} removals ({', '.join(f'{k} {v}' for k, v in kinds.items())}), "
           f"kept {kept_f / fps / 60:.1f} of {raw_f / fps / 60:.1f} min, {len(video) / max(kept_f / fps / 60, 1e-9):.1f} cuts/min")
+    if moved:
+        print(f"stray words moved to the next word: {len(moved)}")
     print(f"review markers: {sum(m['color'] == 'Red' for m in markers)} red, {sum(m['color'] == 'Yellow' for m in markers)} yellow"
           + (f"; {sum(len([o for o in v if len(o) > 2]) for v in mics.values())} backchannel(s) opened at -2.5 dB" if multi and not camera else ""))
     print("angles:", dict(Counter(v["angle"] for v in video)), f"| audio: {plan['audio']['source']} ({talker})")
