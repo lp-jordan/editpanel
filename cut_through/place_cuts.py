@@ -519,6 +519,21 @@ def main(argv) -> None:
             if x.get("start") is not None and x.get("prev_end") is not None:
                 x["at"] = quietest(x["prev_end"], x["start"]) if x["start"] - x["prev_end"] >= 2 \
                     else quietest(x["start"] - 4, x["start"] + 1)
+    if claude_shots and keeps:
+        # a removal given back whole (round 2: a false double, Jordan 2026-12-02) leaves no join, so the
+        # shot Claude opened right after it (no kept word before it: prev_end None) was forced by that cut
+        # alone — it goes, and the angle before it plays on
+        joins_now = [a for a, _ in kept[1:]]
+
+        def forced(x):
+            st = x.get("start")
+            return (st is not None and x.get("prev_end") is None
+                    and any(ka - 2 <= st <= kb + 48 for ka, kb in keeps)
+                    and not any(0 <= st - j < 48 for j in joins_now))
+        n_forced = sum(1 for x in claude_shots if forced(x))
+        if n_forced:
+            claude_shots = [x for x in claude_shots if not forced(x)]
+            print(f"angle changes dropped with a removal given back: {n_forced}")
     if claude_shots:
         known = set(angles)
         for x in claude_shots:                          # a shot opening right after a removal starts

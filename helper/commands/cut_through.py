@@ -53,7 +53,7 @@ from typing import Any, Dict, List
 
 from . import ct_common
 
-ALLOWED_STEPS = {"prepare_multicam.py", "build_rough_cut.py", "prepare_audio.py", "build_narration.py"}
+ALLOWED_STEPS = {"prepare_multicam.py", "build_rough_cut.py", "prepare_audio.py", "build_narration.py", "round2_rebuild.py"}
 _run_lock = threading.Lock()
 
 

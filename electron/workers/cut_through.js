@@ -9,7 +9,9 @@
  *   transcribe  transcribe.py <LABEL>       child process (the pack's Python, else C:\wxbench venv; GPU)
  *   plan        Claude (editor_briefs/) + place_cuts.py (app Python) — 2+ mic angles =
  *               conversation, else one speaker
- *   build       build_rough_cut.py          Resolve worker (ct_run_step)
+ *   build       build_rough_cut.py          Resolve worker (ct_run_step), then round 2 (cut_through_round2.js):
+ *               render the built cuts' audio → refine_check.py (pack Python) → place again with the safe
+ *               fixes → round2_rebuild.py (rebuild, verify, remove the first build by ID); Settings can turn it off
  *   check       cut_through_check.js        marks what an editor would still fix (ct_read_timeline)
  *   compare     cut_through_compare.js      rough cut as it is now vs its plan (ct_read_timeline)
  *   slate read  cut_through_slate.js        J-codes off the slate angle (local OCR; Claude only if asked)
@@ -45,6 +47,7 @@ const { createQueue } = require('./cut_through_queue');
 const { checkTimeline, planTimeline, TAG: CHECK_TAG } = require('./cut_through_check');
 const compare = require('./cut_through_compare');
 const scorer = require('./cut_through_score');
+const round2 = require('./cut_through_round2');
 const packLib = require('./transcription_pack');
 const { STEP_KEYS, readJson, angleNo: angleNumber, totalFrames: dayFrames, tcClock, frameToTc } = require('./cut_through_util');
 
@@ -305,6 +308,7 @@ function createCutThrough(opts) {
       claudeEffort: p.claudeEffort || 'high',
       energyHints: p.energyHints !== false,      // pace / loudness hints in Claude's transcript (on trial 2026-11-10)
       sliderMotion: p.sliderMotion !== false,    // slider shots only while the slider moves (on trial 2026-11-10)
+      round2: p.round2 !== false,                // Build → listen to the built cuts, fix, rebuild (2026-12-02)
       // this Resolve project's data folder (chosen on the page, no default: see needRunFolder);
       // until it's chosen, earlier runs are still read from the old shared location
       runFolder,
@@ -1146,6 +1150,7 @@ function createCutThrough(opts) {
     if (patch.packFolder !== undefined && next.packFolder === packLib.DEFAULT_PACK_FOLDER) next.packFolder = '';
     if (patch.energyHints !== undefined) next.energyHints = !!patch.energyHints;
     if (patch.sliderMotion !== undefined) next.sliderMotion = !!patch.sliderMotion;
+    if (patch.round2 !== undefined) next.round2 = !!patch.round2;
     // the LPOS project whose slate names this Resolve project's videos
     if (patch.lposProject !== undefined && s.project) {
       const lp = patch.lposProject && patch.lposProject.id ? { id: String(patch.lposProject.id), name: String(patch.lposProject.name || '') } : null;
@@ -1257,10 +1262,61 @@ function createCutThrough(opts) {
       ? { PLAN_FILES: vids.map((v) => [videoFiles(v.id).plan, v.name]) }
       : { PLAN_FILE: files().plan };
     const out = await runStep('build', 'build_rough_cut.py', { LABEL: s.label, OUT_DIR: runDir(), ...which, ...(bin ? { SEQ_BIN: bin } : {}) });
-    finish('build', { error: out.error, report: out.lines, reportFile: files().buildReport });
+    let report = out.lines;
+    let reportFile = files().buildReport;
+    // round 2 (Jordan 2026-12-02): listen to what was built, fix the safe things, rebuild, remove the first build
+    if (!out.error && vids.length && settings().round2 && fs.existsSync(files().words) && !canceled) {
+      const r2 = await runRound2Inside(vids, bin);
+      if (r2) {
+        report = [...out.lines, '', ...r2.report];
+        if (r2.reportFile) reportFile = r2.reportFile;
+      }
+    }
+    finish('build', { error: out.error, report, reportFile });
     // mark what's left on the new rough cuts straight away (Jordan looks once, after this)
     if (!out.error && fs.existsSync(files().words)) await runCheck({});
     return snapshot();
+  }
+
+  /** Round 2 inside the running Build step (its log, progress and trace id). Never fails Build:
+   *  anything that goes wrong is reported and the first build stands. */
+  async function runRound2Inside(vids, bin) {
+    const st = s.steps.build;
+    const st0 = settings();
+    const R = planRoles();
+    const phase = (text, bar = null) => { st.progress = { phase: text, phaseAt: Date.now(), bar }; emit(); };
+    const log = (line) => { pushLog('build', line); emit(); };
+    if (!st0.wxPython) { log('Round 2 skipped: no transcription pack Python (Setup)'); return null; }
+    const videos = vids.map((v) => {
+      const args = videoArgs(v, { roles: R });
+      const vf = videoFiles(v.id);
+      return { name: v.name, plan: vf.plan, kind: args.kind, o: placeOpts(v, args, vf.removals, R) };
+    }).filter((v) => v.kind !== 'narration');
+    if (!videos.length) return null;
+    const startedAt = Date.now();
+    try {
+      return await round2.runRound2({
+        label: s.label, dir: files().dir, files: files(), videos, startedAt,
+        ask: async (payload) => (await sendWorkerRequest({ ...payload, trace_id: st.traceId }, 'resolve')).data || {},
+        phase, log,
+        markOwned: (jobs) => markRenderJobsOwned(jobs),
+        isCanceled: () => canceled,
+        runPack: (args) => runChild('build', st0.wxPython, args),
+        runPlacer: (o) => runPlanner(o, 'build'),
+        firstPass: (planFile, v) => firstPassFixes(planFile, v.kind, v.o.removalsFile),
+        rebuild: async (planFiles) => {
+          const res = await sendWorkerRequest({ cmd: 'ct_run_step', pipeline_dir: st0.pipelineDir, script: 'round2_rebuild.py', trace_id: st.traceId,
+            settings: { LABEL: s.label, OUT_DIR: runDir(), PLAN_FILES: planFiles, ...(bin ? { SEQ_BIN: bin } : {}) } }, 'resolve').catch((err) => ({ data: { error: errMsg(err) } }));
+          const data = (res && res.data) || {};
+          return { error: data.error || null, lines: data.lines || [] };
+        },
+        refineScript: path.join(st0.pipelineDir, 'refine_check.py')
+      });
+    } catch (err) {
+      const msg = `Round 2 stopped, first build kept: ${errMsg(err)}`;
+      log(msg);
+      return { report: [msg] };
+    }
   }
 
   /**
@@ -1605,11 +1661,11 @@ function createCutThrough(opts) {
       ...(removalsFile ? [`removals=${removalsFile}`] : []), ...(levelsFile ? [`levels=${levelsFile}`] : []),
       ...(talker ? [`talker=${talker}`] : []), ...(reviewFile ? [`review=${reviewFile}`] : [])];
   }
-  function runPlanner(o) {
+  function runPlanner(o, step = 'plan') {
     const f = o.files;
     const planFile = o.planFile || f.plan;
     fs.mkdirSync(path.dirname(planFile), { recursive: true });
-    return runChild('plan', pythonCmd, [path.join(settings().pipelineDir, PLACER), f.words, f.day, planFile,
+    return runChild(step, pythonCmd, [path.join(settings().pipelineDir, PLACER), f.words, f.day, planFile,
       `start=${o.start}`, `end=${o.end}`, ...placerArgs(o), ...(o.cuts || []).map((c) => `cut=${c}`),
       ...(o.trims || []).map(([a, b]) => `trim=${a}-${b}`), ...(o.keeps || []).map(([a, b]) => `keep=${a}-${b}`)]);
   }
@@ -1786,6 +1842,16 @@ function createCutThrough(opts) {
    *  mechanical things — gaps left at joins, pauses over the rule, dead air at the head/tail,
    *  wordless slivers, words a cut went through — by placing the cuts once more with those
    *  trims/keeps. One build afterwards, so no extra timelines or multicam copies. No Claude. */
+  /** Check's second-pass fixes for a plan file (what secondPass hands the placer). */
+  function firstPassFixes(planFile, kind, removalsFile) {
+    const words = readJson(files().words);
+    const plan = readJson(planFile);
+    if (!words || !plan) return null;
+    const given = readJson(removalsFile) || {};
+    const out = checkTimeline({ timeline: planTimeline(plan), words, kind, multicam: plan.multicam, pauses: given.pauses || null, beats: given.beats || [] });
+    return { trims: out.fixes.trims, keeps: out.fixes.keeps };
+  }
+
   async function secondPass(o, kind) {
     if (kind === 'narration') return null;          // Check reads picture; narration has none (v1)
     const f = o.files;
@@ -2238,13 +2304,19 @@ function createCutThrough(opts) {
   }
 
   /** Claude's edit for one video is in (removals file written): place the cuts, second pass. */
-  async function placeVideo(v, args, removalsFile, R) {
+  /** The placer's options for one video, as Plan places it (round 2 places it again with the same). */
+  function placeOpts(v, args, removalsFile, R) {
     const vf = videoFiles(v.id);
     const extras = [...new Set([...R.slider, ...R.side, ...R.other])].filter((x) => x !== R.punch && x !== R.wide);
-    const o = { files: files(), planFile: vf.plan, reviewFile: vf.review, start: v.from, end: v.to, wide: R.wide, punch: R.punch || null,
+    return { files: files(), planFile: vf.plan, reviewFile: vf.review, start: v.from, end: v.to, wide: R.wide, punch: R.punch || null,
       extra: extras, skip: R.skip, roles: R, cuts: (v.gaps || []).map(([a, b]) => `${a}-${b}`), talker: args.talker,
       levelsFile: files().levels, removalsFile, motionFile: settings().sliderMotion && fs.existsSync(files().motion) ? files().motion : null,
       nocut: planRules() };
+  }
+
+  async function placeVideo(v, args, removalsFile, R) {
+    const vf = videoFiles(v.id);
+    const o = placeOpts(v, args, removalsFile, R);
     const started = Date.now();
     const res = await runPlanner(o);
     let error = res.error;

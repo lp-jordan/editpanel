@@ -16,6 +16,21 @@ Build / republish on LP1: `node scripts/build-transcription-pack.mjs` — locks 
 committed lock), fetches the same Python from NuGet, installs, downloads the models, self-tests
 online and offline, writes the tar to the NAS, then `pack.json` last. Needs an NVIDIA GPU to run fast.
 
+**Round 2 after Build (1.2.217).** Build runs straight on, unattended, unless the page's **Round 2
+after Build** setting is off: every built video's audio is rendered (what review would play),
+`refine_check.py` (pack Python) listens to it — forced alignment at every join (`join_check.py`) and
+letter-by-letter decoding with no language model — and returns only the safe fixes: **false doubles**
+(Whisper wrote one word twice and the edit cut a copy, clipping the real word: the copy is given back
+with `keep=`) and **gaps** well over the delivery's pause rule at a join, head or tail (`trim=`). Each
+video with a fix is placed again by `place_cuts.py` — first reproducing the first build's plan exactly
+(a video that doesn't reproduce is left as built), then with the fixes; a removal given back whole
+also loses the camera change Claude opened after it. The first plan stays as `<plan>__round1.json`.
+`round2_rebuild.py` then sets the first build aside, rebuilds every video from the true original
+(copy #2), checks it (Build's self-check, every timeline on copy #2, shots match the plans) and deletes
+the first-build timelines and copy #1 **by unique ID**; if anything fails it deletes what it made and
+puts the first build (and the plans) back. Check markers go on afterwards. Reports:
+`refine_<LABEL>.txt`, `round2_<LABEL>.txt`. Narration is skipped.
+
 **Narration (audiobook, 1.2.159).** The source can also be an audio-only timeline (no clips on any
 video track). The page's **Choose** dialog lists multicams and audio timelines; picking a timeline
 runs `prepare_audio.py` (same `day_` shape, one speaker "Narrator", `source: audio_timeline`).

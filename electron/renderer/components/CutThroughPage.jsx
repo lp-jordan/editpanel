@@ -1501,6 +1501,10 @@ function CutThroughPage({ connected }) {
               <input type="checkbox" checked={ct.settings.sliderMotion !== false} disabled={stepRunning} aria-label="Slider motion"
                 onChange={(e) => call('settings', () => api.updateSettings({ sliderMotion: e.target.checked }))} />
             </CtRow>
+            <CtRow label="Round 2 after Build">
+              <input type="checkbox" checked={ct.settings.round2 !== false} disabled={stepRunning} aria-label="Round 2 after Build"
+                onChange={(e) => call('settings', () => api.updateSettings({ round2: e.target.checked }))} />
+            </CtRow>
             <CtRow label="Transcription pack">
               <span className="dim">{ct.settings.pack ? ct.settings.pack.version : 'Not installed'}</span>
               {ct.settings.pack && (
