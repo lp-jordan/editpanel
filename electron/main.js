@@ -3748,7 +3748,7 @@ app.whenReady().then(() => {
   // comment's marker frame in one call. Surfaces timeline_not_found cleanly
   // so the renderer can tell the editor what went wrong.
   ipcMain.handle('comments:focus', async (_, payload = {}) => {
-    const { timelineUid, frame } = payload;
+    const { timelineUid, frame, commentId } = payload;
     if (typeof timelineUid !== 'string' || !timelineUid) {
       return { ok: false, error: 'timelineUid is required' };
     }
@@ -3760,6 +3760,8 @@ app.whenReady().then(() => {
         cmd: 'focus_comment',
         timeline_uid: timelineUid,
         frame,
+        // Lets the worker find the marker's current spot (ripple edits move it).
+        ...(typeof commentId === 'string' && commentId ? { comment_id: commentId } : {}),
       }, WORKERS.resolve);
       return { ok: true, data: (res && res.data) || {} };
     } catch (err) {

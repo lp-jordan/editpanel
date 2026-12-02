@@ -6,10 +6,16 @@ editor clicks a comment → Resolve switches to its timeline → the playhead
 lands on the marker frame. Zero context-switching, no manual lookup.
 
 Input:
-  { "cmd": "focus_comment", "timeline_uid": str, "frame": int }
+  { "cmd": "focus_comment", "timeline_uid": str, "frame": int, "comment_id"?: str }
+
+  When comment_id is given, the marker tagged `lpos:{comment_id}` is looked
+  up on the timeline and its CURRENT frame is used (ripple edits move markers
+  with the cut, so the frame saved at pull time can be stale). `frame` is the
+  fallback when the marker isn't there.
 
 Output:
-  Success → { "result": True, "timeline_name": str, "frame": int }
+  Success → { "result": True, "timeline_name": str, "frame": int,
+              "marker_found": bool }   # frame = where the playhead went
   Timeline missing → { "result": False, "reason": "timeline_not_found" }
   Goto failed → { "result": False, "reason": "goto_failed", "timeline_name": str }
 
@@ -60,6 +66,26 @@ def _find_timeline_by_uid(project: Any, target_uid: str) -> Optional[Any]:
                 return tl
         except Exception:
             continue
+    return None
+
+
+def _live_marker_frame(timeline: Any, comment_id: str) -> Optional[int]:
+    """Current frame of the marker tagged lpos:{comment_id}, or None.
+    GetMarkers() keys are 0-relative frames (same space as AddMarker)."""
+    tag = f"lpos:{comment_id}"
+    try:
+        markers = timeline.GetMarkers() or {}
+    except Exception:
+        return None
+    for frame, marker in markers.items():
+        if not isinstance(marker, dict):
+            continue
+        cd = marker.get("customData") or marker.get("custom_data") or ""
+        if cd == tag:
+            try:
+                return int(round(float(frame)))
+            except (TypeError, ValueError):
+                return None
     return None
 
 
@@ -129,6 +155,16 @@ def handle_focus_comment(payload: Dict[str, Any]) -> Dict[str, Any]:
     if timeline is None:
         return {"result": False, "reason": "timeline_not_found"}
 
+    marker_found = False
+    comment_id = payload.get("comment_id")
+    if isinstance(comment_id, str) and comment_id.strip():
+        live = _live_marker_frame(timeline, comment_id.strip())
+        if live is not None:
+            marker_found = True
+            if live != frame:
+                rh.log(f"focus_comment: marker lpos:{comment_id} moved {frame} -> {live}")
+            frame = live
+
     # Switch to the timeline first. If it's already current, this is a no-op
     # in Resolve (no flicker). After this, rh.timeline gets refreshed by the
     # background monitor thread, but for our scope we operate on the local
@@ -187,4 +223,5 @@ def handle_focus_comment(payload: Dict[str, Any]) -> Dict[str, Any]:
         return {"result": False, "reason": "goto_failed", "timeline_name": timeline_name}
 
     rh.log(f"Jumped to {timeline_name} @ {tc} (start_tc={start_tc or '00:00:00:00'}, frame={frame})")
-    return {"result": True, "timeline_name": timeline_name, "frame": frame, "tc": tc}
+    return {"result": True, "timeline_name": timeline_name, "frame": frame, "tc": tc,
+            "marker_found": marker_found}

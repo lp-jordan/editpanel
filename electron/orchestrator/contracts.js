@@ -144,7 +144,7 @@ const COMMAND_SCHEMAS = Object.freeze({
   // Phase 5c.10 (2026-06-03).
   focus_comment: {
     required: ['timeline_uid', 'frame'],
-    types: { timeline_uid: 'string', frame: 'number' }
+    types: { timeline_uid: 'string', frame: 'number', comment_id: 'string' }
   },
   delete_comment_marker: {
     required: ['timeline_uid', 'comment_id'],

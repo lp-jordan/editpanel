@@ -225,36 +225,18 @@ def handle_sync_comment_markers(payload: Dict[str, Any]) -> Dict[str, Any]:
     existing_ids = set(existing.keys())
     to_remove_ids = set(existing_ids - target_ids)  # comments now done / deleted in LPOS
 
-    # Stale-marker re-placement: a marker whose comment IS still in target but
-    # whose current frame is far from where it would land with correct math is
-    # treated as misplaced (almost always from the pre-5c.6 GetStartFrame bug)
-    # and re-placed. Editor manual nudges of a few seconds are preserved;
-    # nudges past tolerance are not.
-    STALE_FRAME_TOLERANCE = 100  # frames (~4s at 24fps; well past any plausible editor nudge)
-    misplaced_ids = set()
-    for cid in (existing_ids & target_ids):
-        comment = target_by_cid[cid]
-        try:
-            ts = float(comment.get("timestamp_s") or 0.0)
-        except (TypeError, ValueError):
-            continue
-        expected_frame = int(round(ts * fps))
-        existing_frame = existing[cid][0]
-        if abs(existing_frame - expected_frame) > STALE_FRAME_TOLERANCE:
-            misplaced_ids.add(cid)
-
-    # Remove misplaced markers as part of the to_remove pass, then re-add them
-    # by injecting them into to_add. Net: editor sees +N placed and they end
-    # up at the correct frame.
-    to_remove_ids |= misplaced_ids
+    # Markers stay where they are. The editor moves them on purpose (ripple
+    # delete / insert shifts them with the cut), so a marker far from its
+    # original frame is not "misplaced". (Until 2026-12-02 anything >100
+    # frames off was deleted and re-placed at the original spot, a guard for
+    # the pre-5c.6 GetStartFrame bug that ended up undoing ripple edits.)
 
     to_add = [c for c in target_comments if isinstance(c, dict)
               and isinstance(c.get("commentId"), str)
-              and (c["commentId"] not in existing_ids or c["commentId"] in misplaced_ids)]
+              and c["commentId"] not in existing_ids]
     kept_records: List[Dict[str, Any]] = [
         {"commentId": cid, "frame": existing[cid][0]}
         for cid in (existing_ids & target_ids)
-        if cid not in misplaced_ids
     ]
 
     # ── Remove (markers whose comment is done or deleted in LPOS) ────────────
@@ -262,8 +244,7 @@ def handle_sync_comment_markers(payload: Dict[str, Any]) -> Dict[str, Any]:
     removals = [(cid, existing[cid][0], f"{TAG_PREFIX}{cid}") for cid in to_remove_ids]
     for report_id, frame_for_record, custom_data in removals + legacy_removals:
         if _delete_marker(timeline, custom_data, frame_for_record):
-            # Misplaced markers are re-added below and reported as placed.
-            if report_id and report_id not in misplaced_ids:
+            if report_id:
                 removed_records.append({"commentId": report_id, "frame": frame_for_record})
 
     # ── Add (target comments not yet on the timeline) ─────────────────────────

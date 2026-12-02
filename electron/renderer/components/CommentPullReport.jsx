@@ -92,10 +92,15 @@ function _createdSortKey(rec) {
 // Merge the three outcome groups into a single list ordered by the chosen mode.
 // Array.prototype.sort is stable in V8, so equal keys keep the placed→kept→
 // removed insertion order as a tiebreak. Skipped rows are rendered separately.
-function orderedComments(t, sortMode) {
+// liveFrames: { commentId: frame } — where Jump found the marker in Resolve
+// now (ripple edits move markers). Overrides the frame saved at pull time.
+function orderedComments(t, sortMode, liveFrames = {}) {
+  const live = c => (c?.commentId && typeof liveFrames[c.commentId] === 'number'
+    ? { ...c, frame: liveFrames[c.commentId] }
+    : c);
   const rows = [
-    ...(t.placed  || []).map(c => ({ c, outcome: 'placed'  })),
-    ...(t.kept    || []).map(c => ({ c, outcome: 'kept'    })),
+    ...(t.placed  || []).map(c => ({ c: live(c), outcome: 'placed'  })),
+    ...(t.kept    || []).map(c => ({ c: live(c), outcome: 'kept'    })),
     ...(t.removed || []).map(c => ({ c, outcome: 'removed' })),
   ];
   const cmp = sortMode === 'newest'
@@ -290,6 +295,8 @@ function CommentPullReport({ jobId, run, onClose, resolveProject, resolveConnect
   const [busyComments, setBusyComments] = React.useState({}); // commentId -> bool
   // Per-row failure from Jump or Mark done/Reopen: commentId -> { msg, raw }.
   const [rowErrors, setRowErrors] = React.useState({});
+  // Marker positions read from Resolve on Jump: commentId -> frame.
+  const [liveFrames, setLiveFrames] = React.useState({});
 
   React.useEffect(() => {
     if (!jobId || !window.resultsAPI) return;
@@ -406,12 +413,16 @@ function CommentPullReport({ jobId, run, onClose, resolveProject, resolveConnect
     setRowError(cid, null);
     let raw = null;
     try {
-      const res = await window.lposAPI.focusComment({ timelineUid, frame: comment.frame });
+      const res = await window.lposAPI.focusComment({ timelineUid, frame: comment.frame, commentId: cid });
       // The IPC wraps the worker reply as { ok: true, data }, and the worker
       // reports its own failures as data.result === false + reason
       // (timeline_not_found, goto_failed, …), so check both layers.
       if (!res?.ok) raw = res?.error || 'focus failed';
       else if (res?.data?.result === false) raw = res.data.reason || 'focus failed';
+      else if (res?.data?.marker_found && typeof res.data.frame === 'number' && cid) {
+        const f = res.data.frame;
+        setLiveFrames(prev => (prev[cid] === f ? prev : { ...prev, [cid]: f }));
+      }
     } catch (err) {
       raw = err?.message || String(err);
     }
@@ -639,7 +650,7 @@ function CommentPullReport({ jobId, run, onClose, resolveProject, resolveConnect
                               </span>
                             </div>
                           )}
-                          {orderedComments(t, sortMode).map(({ c, outcome }) => (
+                          {orderedComments(t, sortMode, liveFrames).map(({ c, outcome }) => (
                             <CommentRow
                               key={`${outcome[0]}-${c.commentId}`}
                               comment={c}
