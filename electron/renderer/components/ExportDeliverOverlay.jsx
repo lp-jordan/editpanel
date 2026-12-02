@@ -55,6 +55,8 @@ const BIN_COUNT_DEBOUNCE_MS = 300;
 
 function ExportDeliverOverlay({ open, onClose, connected, resolveProject, lposReady, onLog, onOpenJobs }) {
   const DEFAULT_PRESET = 'General LP Export';
+  // Audio only (Video off) always queues this preset (MP3 320 / 48k, Bus 1 Stereo).
+  const AUDIO_ONLY_PRESET = 'LP Audio MP3';
   const DEFAULT_BIN = 'EXPORT';
   // Burn-in works by selecting a paired preset whose only difference is the
   // Deliver-page "Burn into video" subtitle setting (which the Resolve scripting
@@ -336,6 +338,7 @@ function ExportDeliverOverlay({ open, onClose, connected, resolveProject, lposRe
     : BAD_FILENAME_CHARS.test(trimmedCustom) ? 'A filename can\'t contain \\ / : * ? " < > |'
     : null;
   const nothingToExport = !exportVideo && !exportAudio;
+  const audioOnly = !exportVideo && exportAudio;
 
   // If the selected preset has no burn-in pair, force the toggle back off so we
   // can never queue a burn-in export against a preset that can't deliver it.
@@ -499,7 +502,7 @@ function ExportDeliverOverlay({ open, onClose, connected, resolveProject, lposRe
     setStage('running');
     // When burning in, queue the paired "<preset> - Subtitle" preset instead.
     const burning = burnIn && exportVideo;
-    const effectivePreset = burning ? burnInPresetName : presetName;
+    const effectivePreset = audioOnly ? AUDIO_ONLY_PRESET : burning ? burnInPresetName : presetName;
     const outputs = exportVideo && exportAudio ? '' : exportVideo ? ' (video only)' : ' (audio only)';
     onLog?.(`[export] ${startRender ? 'Queue & render' : 'Queue'}${burning ? ' (burn-in subtitles)' : ''}${outputs}${bitrateOn && exportVideo ? ` @ ${bitrateKbps} kbps` : ''}${useCustomName ? ` as "${trimmedCustom}"` : ''}${targetDir ? ` → ${targetDir}` : ' (preset location)'}…`);
 
@@ -620,13 +623,14 @@ function ExportDeliverOverlay({ open, onClose, connected, resolveProject, lposRe
               <p className="export-field-label">Preset</p>
               <select
                 className="settings-input"
-                value={presetName}
+                value={audioOnly ? AUDIO_ONLY_PRESET : presetName}
                 onChange={(e) => setPresetName(e.target.value)}
-                disabled={presetsLoading}
+                disabled={presetsLoading || audioOnly}
               >
                 {(() => {
+                  const shown = audioOnly ? AUDIO_ONLY_PRESET : presetName;
                   const options = [...presets];
-                  if (presetName && !options.includes(presetName)) options.unshift(presetName);
+                  if (shown && !options.includes(shown)) options.unshift(shown);
                   if (options.length === 0) options.push(DEFAULT_PRESET);
                   return options.map((name) => (
                     <option key={name} value={name}>
