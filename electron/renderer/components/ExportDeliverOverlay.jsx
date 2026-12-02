@@ -70,6 +70,10 @@ function ExportDeliverOverlay({ open, onClose, connected, resolveProject, lposRe
 
   // ── Configure state ────────────────────────────────────
   const [targetDir, setTargetDir]   = React.useState('');
+  // Last export folder per Resolve project ({ [projectName]: dir }). '' means
+  // the editor cleared it for that project (use the preset's location).
+  // Projects with no entry fall back to the global lastExportDir.
+  const dirByProjectRef = React.useRef({});
   const [presetName, setPresetName] = React.useState(DEFAULT_PRESET);
   const [exportBin, setExportBin]   = React.useState(DEFAULT_BIN);
   // Off (default) = queue only, start from Jobs later. On = render immediately.
@@ -156,7 +160,11 @@ function ExportDeliverOverlay({ open, onClose, connected, resolveProject, lposRe
     window.electronAPI.getPreferences()
       .then((res) => {
         const prefs = res?.data || {};
-        setTargetDir(prefs.lastExportDir || '');
+        const byProject = (prefs.lastExportDirByProject && typeof prefs.lastExportDirByProject === 'object')
+          ? prefs.lastExportDirByProject : {};
+        dirByProjectRef.current = byProject;
+        const hasOwn = resolveProject && Object.prototype.hasOwnProperty.call(byProject, resolveProject);
+        setTargetDir(hasOwn ? (byProject[resolveProject] || '') : (prefs.lastExportDir || ''));
         setPresetName(prefs.lastExportPreset || DEFAULT_PRESET);
         setExportBin(prefs.lastExportBin || DEFAULT_BIN);
         setSelectedProjectId(prefs.lastExportProjectId || '');
@@ -289,6 +297,20 @@ function ExportDeliverOverlay({ open, onClose, connected, resolveProject, lposRe
     window.electronAPI.updatePreferences(patch).catch(() => {});
   }
 
+  // Patch for saving the export folder: this Resolve project's entry, plus the
+  // global last folder (the default for projects not exported from yet). A
+  // clear ('') only touches this project. Prefs merge shallowly, so the whole
+  // map is sent.
+  function exportDirPatch(dir) {
+    const patch = {};
+    if (resolveProject) {
+      dirByProjectRef.current = { ...dirByProjectRef.current, [resolveProject]: dir || '' };
+      patch.lastExportDirByProject = dirByProjectRef.current;
+    }
+    if (dir || !resolveProject) patch.lastExportDir = dir || '';
+    return patch;
+  }
+
   const groupedProjects = React.useMemo(() => {
     const q = projectQuery.trim().toLowerCase();
     const map = new Map();
@@ -384,7 +406,7 @@ function ExportDeliverOverlay({ open, onClose, connected, resolveProject, lposRe
     const res = await window.dialogAPI.pickFolder();
     if (!res.canceled && res.folderPath) {
       setTargetDir(res.folderPath);
-      persistPrefs({ lastExportDir: res.folderPath });
+      persistPrefs(exportDirPatch(res.folderPath));
     }
   }
 
@@ -509,7 +531,7 @@ function ExportDeliverOverlay({ open, onClose, connected, resolveProject, lposRe
     // Save selections for next time. Persist the BASE preset the editor picked,
     // not the burn-in variant — burn-in is a per-export toggle, not a default.
     persistPrefs({
-      lastExportDir: targetDir,
+      ...exportDirPatch(targetDir),
       lastExportPreset: presetName,
       lastExportBin: exportBin,
       lastExportVideo: exportVideo,
@@ -731,7 +753,7 @@ function ExportDeliverOverlay({ open, onClose, connected, resolveProject, lposRe
                 <button
                   type="button"
                   className="btn ghost small"
-                  onClick={() => { setTargetDir(''); persistPrefs({ lastExportDir: '' }); }}
+                  onClick={() => { setTargetDir(''); persistPrefs(exportDirPatch('')); }}
                   title="Use the preset's saved location"
                 >
                   Clear
