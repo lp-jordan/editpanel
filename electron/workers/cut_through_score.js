@@ -366,7 +366,13 @@ async function runScore(ctx) {
 
   // 2. the snapshots, paired with the reviewed cuts by plan
   phase(`Reading the ${SNAPSHOT_BIN} bin`);
-  const bin = await ask({ cmd: 'list_bin_sequences', bin_name: SNAPSHOT_BIN });
+  let bin = await ask({ cmd: 'list_bin_sequences', bin_name: SNAPSHOT_BIN });
+  if (!bin || !bin.bin_found) {                       // not top level: find it anywhere in the tree
+    const all = await ask({ cmd: 'list_media_bins' });
+    const hits = ((all && all.bin_tree) || []).filter((b) => b.name === SNAPSHOT_BIN);
+    if (hits.length > 1) throw new Error(`More than one "${SNAPSHOT_BIN}" bin: ${hits.map((h) => h.path).join(', ')}`);
+    if (hits.length) bin = await ask({ cmd: 'list_bin_sequences', bin_name: hits[0].path });
+  }
   if (!bin || !bin.bin_found) throw new Error(`No "${SNAPSHOT_BIN}" bin in the media pool`);
   const snapNames = (bin.sequences || []).map((x) => x.name).filter(Boolean);
   if (!snapNames.length) throw new Error(`The "${SNAPSHOT_BIN}" bin has no timelines`);
