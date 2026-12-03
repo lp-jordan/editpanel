@@ -2072,7 +2072,10 @@ function createCutThrough(opts) {
       const from = Math.max(0, conv(Math.round(Number(m.frame))));
       return { from, to: Math.min(total, from + Math.round(Number(m.duration))), name: m.name || m.note || '' };
     }).filter((r) => Number.isFinite(r.from) && r.to > r.from);
-    if (!spans.length) throw new Error(`No duration markers on ${s.mc} in Resolve`);
+    if (!spans.length) {
+      const seen = (d.seen || []).join('; ');
+      throw new Error(`No markers with a length found for ${s.mc}${seen ? ` (${seen})` : ''}`);
+    }
     // no LPOS read: the last Find's slate notes if there are any (they only name or flag), else none
     const v = s.videos;
     const again = v && Array.isArray(v.slateNotes) && v.offset && 'slateCodes' in v ? v

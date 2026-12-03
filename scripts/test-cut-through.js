@@ -1527,7 +1527,7 @@ async function videosEndToEnd({ w, getPrefs, setPrefs }) {
   assert.deepStrictEqual(slateLib.cleanBox({ x: -1, y: 0.4, w: 0.3, h: 0.2 }), { x: 0, y: 0.4, w: 0.3, h: 0.2, ocrMargin: [0.03, 0.06] });
   // marker spans from Resolve: none → a clear error; then only the marked range, named by its marker; Split by slate brings the day back
   globalThis.FAKE_SPANS = null;
-  await assert.rejects(c2.findFromMarkers(), /No duration markers/);
+  await assert.rejects(c2.findFromMarkers(), /No markers with a length found for/);
   const all = snap.videos.videos.length;
   const t0 = snap.videos.videos[0];
   globalThis.FAKE_SPANS = { spans: [{ frame: t0.from + 10, duration: 200, name: 'Talk A', note: '', color: 'Blue' }], bin: 'MC', multicams: 1 };

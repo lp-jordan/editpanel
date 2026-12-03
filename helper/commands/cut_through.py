@@ -15,8 +15,10 @@ Resolve's Py3 console.
       bins first, then the archive bins).
 
   ct_marker_spans  {name}  → {spans [{frame, duration, name, note, color}], bin, multicams}
-      Every duration marker on that multicam clip (markers longer than one frame;
-      point markers are ignored): each is one video to cut, named by the marker.
+      Every duration marker for that multicam (markers longer than one frame;
+      point markers are ignored): on the clip (or its _original), else on the open
+      timeline / timelines named after it, moved onto multicam frames through its pieces.
+      Also {source, seen [what was looked at]}.
 
   ct_read_timeline  {name}  → {name, fps, track, pieces, start_frame, start_tc}
   ct_set_markers  {name, tag, markers [{frame, color, name, note}]}  → {removed, placed, failed}
@@ -49,7 +51,7 @@ import re
 import sys
 import threading
 import time
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 from . import ct_common
 
@@ -236,32 +238,93 @@ def handle_ct_mark_in_out(payload: Dict[str, Any], log_func=None) -> Dict[str, A
     return out
 
 
-def marker_spans(root: Any, name: str) -> Dict[str, Any]:
-    """Duration markers on the multicam clip (source viewer), as Resolve returns them: frame =
-    the marker's frame id, duration in frames. The first multicam of that name that has any wins
-    (working bins first, then the archive bins); the page converts to multicam frames."""
-    found = [(path, clip) for path, clip in _walk_all(root, [])
-             if _safe(lambda: clip.GetName()) == name
+def _duration_markers(marks: Any) -> Tuple[List[Dict[str, Any]], int]:
+    """Resolve's {frameId: {duration, name, note, color, ...}} → the ones longer than a frame, and
+    how many markers there were in all."""
+    out: List[Dict[str, Any]] = []
+    marks = marks or {}
+    for frame, m in marks.items():
+        m = m or {}
+        try:
+            dur = int(round(float(m.get("duration") or 0)))
+            at = int(round(float(frame)))
+        except (TypeError, ValueError):
+            continue
+        if dur > 1:
+            out.append({"frame": at, "duration": dur, "name": str(m.get("name") or ""),
+                        "note": str(m.get("note") or ""), "color": str(m.get("color") or "")})
+    out.sort(key=lambda x: x["frame"])
+    return out, len(marks)
+
+
+def _timeline_marker_spans(tl: Any, names: List[str]) -> Tuple[List[Dict[str, Any]], int, int]:
+    """Duration markers on a timeline, moved onto the multicam's own frames through the multicam
+    pieces under them (a raw / working timeline cut from that multicam). Returns the spans, the
+    timeline's marker count, and how many duration markers sat where no piece of it is."""
+    spans, count = _duration_markers(_safe(lambda: tl.GetMarkers(), {}))
+    if not spans:
+        return [], count, 0
+    rt = read_timeline(tl)
+    pieces = [p for p in rt["pieces"] if p["mc"] in names]
+    t0 = rt["start_frame"]
+
+    def to_mc(t: int):
+        for p in pieces:
+            if p["start"] <= t < p["end"]:
+                return p["src_in"] + (t - p["start"])
+        return None
+
+    out: List[Dict[str, Any]] = []
+    off = 0
+    for m in spans:
+        a = to_mc(t0 + m["frame"])
+        b = to_mc(t0 + m["frame"] + m["duration"] - 1)
+        if a is None or b is None or b < a:
+            off += 1
+            continue
+        out.append({**m, "frame": a, "duration": b - a + 1})
+    return out, count, off
+
+
+def marker_spans(project: Any, name: str) -> Dict[str, Any]:
+    """Duration markers for the multicam `name`, from wherever they were put (Jordan 2026-12-03:
+    12 spans on MC_2 weren't found when only the clip itself was read):
+      1. the multicam clip (source viewer) — this copy or `<name>_original` (one clock), working
+         bins first;
+      2. the open timeline, then timelines named after the multicam, through their multicam pieces.
+    Frames are as Resolve gives them (the page converts to multicam frames). `seen` says what was
+    looked at, for the error when nothing turns up."""
+    names = [name, f"{name}_original"]
+    found = [(path, clip) for path, clip in _walk_all(project.GetMediaPool().GetRootFolder(), [])
+             if _safe(lambda: clip.GetName()) in names
              and "multicam" in str(_safe(lambda: clip.GetClipProperty("Type"), "")).lower()]
     archive = ct_common.load().ARCHIVE_BINS
-    found.sort(key=lambda pc: any(p in archive for p in pc[0]))
+    found.sort(key=lambda pc: (_safe(lambda: pc[1].GetName()) != name, any(p in archive for p in pc[0])))
+    seen: List[str] = []
     for path, clip in found:
-        marks = _safe(lambda: clip.GetMarkers(), {}) or {}
-        spans = []
-        for frame, m in marks.items():
-            m = m or {}
-            try:
-                dur = int(round(float(m.get("duration") or 0)))
-                at = int(round(float(frame)))
-            except (TypeError, ValueError):
-                continue
-            if dur > 1:
-                spans.append({"frame": at, "duration": dur, "name": str(m.get("name") or ""),
-                              "note": str(m.get("note") or ""), "color": str(m.get("color") or "")})
+        spans, count = _duration_markers(_safe(lambda: clip.GetMarkers(), {}))
+        where = " / ".join(path + [str(_safe(lambda: clip.GetName()) or "?")])
         if spans:
-            spans.sort(key=lambda x: x["frame"])
-            return {"spans": spans, "bin": " / ".join(path), "multicams": len(found)}
-    return {"spans": [], "bin": None, "multicams": len(found)}
+            return {"spans": spans, "source": f"clip {where}", "bin": " / ".join(path), "multicams": len(found), "seen": seen}
+        seen.append(f"clip {where}: {count} marker{'' if count == 1 else 's'}, none with a length")
+    tls: List[Any] = []
+    cur = _safe(lambda: project.GetCurrentTimeline())
+    if cur:
+        tls.append(cur)
+    for i in range(1, int(_safe(lambda: project.GetTimelineCount(), 0) or 0) + 1):
+        tl = _safe(lambda: project.GetTimelineByIndex(i))
+        nm = str(_safe(lambda: tl.GetName(), "") or "")
+        if tl and nm.lower().startswith(name.lower()) and nm != str(_safe(lambda: cur.GetName(), "") if cur else ""):
+            tls.append(tl)
+    for tl in tls[:12]:
+        nm = str(_safe(lambda: tl.GetName(), "") or "?")
+        spans, count, off = _timeline_marker_spans(tl, names)
+        if spans:
+            return {"spans": spans, "source": f"timeline {nm}", "bin": None, "multicams": len(found), "seen": seen,
+                    "outside": off}
+        seen.append(f"timeline {nm}: {count} marker{'' if count == 1 else 's'}"
+                    + (f", {off} with a length but not over {name}" if off else ", none with a length"))
+    return {"spans": [], "source": None, "bin": None, "multicams": len(found), "seen": seen}
 
 
 def handle_ct_marker_spans(payload: Dict[str, Any], log_func=None) -> Dict[str, Any]:
@@ -270,7 +333,7 @@ def handle_ct_marker_spans(payload: Dict[str, Any], log_func=None) -> Dict[str, 
     if not rh.project:
         raise RuntimeError("No project open in Resolve")
     name = str(payload.get("name") or "")
-    out = marker_spans(rh.project.GetMediaPool().GetRootFolder(), name)
+    out = marker_spans(rh.project, name)
     if not out["multicams"]:
         raise RuntimeError(f"No multicam named {name!r}")
     return out
