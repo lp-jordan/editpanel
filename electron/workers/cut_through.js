@@ -1265,13 +1265,20 @@ function createCutThrough(opts) {
     let report = out.lines;
     let reportFile = files().buildReport;
     // round 2 (Jordan 2026-12-02): listen to what was built, fix the safe things, rebuild, remove the first build
-    if (!out.error && vids.length && settings().round2 && fs.existsSync(files().words) && !canceled) {
+    const r2Why = out.error ? null : !vids.length ? 'no planned videos found for this label' : !settings().round2 ? 'turned off'
+      : !fs.existsSync(files().words) ? `no ${path.basename(files().words)}` : canceled ? 'canceled' : null;
+    if (r2Why) {
+      pushLog('build', `Round 2 not run: ${r2Why}`);
+      try { fs.writeFileSync(path.join(files().dir, `refine_${s.label}.txt`), `Round 2 — ${new Date().toISOString()}\nRound 2 not run: ${r2Why}\n`, 'utf8'); } catch (_) { /* run folder gone */ }
+    }
+    if (!out.error && !r2Why) {
       const r2 = await runRound2Inside(vids, bin);
       if (r2) {
         report = [...out.lines, '', ...r2.report];
         if (r2.reportFile) reportFile = r2.reportFile;
       }
     }
+    saveLog('build');                                  // the whole Build log (round 2 included) on the NAS
     finish('build', { error: out.error, report, reportFile });
     // mark what's left on the new rough cuts straight away (Jordan looks once, after this)
     if (!out.error && fs.existsSync(files().words)) await runCheck({});
@@ -1286,16 +1293,22 @@ function createCutThrough(opts) {
     const R = planRoles();
     const phase = (text, bar = null) => { st.progress = { phase: text, phaseAt: Date.now(), bar }; emit(); };
     const log = (line) => { pushLog('build', line); emit(); };
-    if (!st0.wxPython) { log('Round 2 skipped: no transcription pack Python (Setup)'); return null; }
+    // every way out leaves refine_<label>.txt in the run folder, so a quiet round 2 can be read off the NAS
+    const leave = (lines) => {
+      const file = path.join(files().dir, `refine_${s.label}.txt`);
+      try { fs.writeFileSync(file, [`Round 2 — ${new Date().toISOString()}`, ...lines].join('\n') + '\n', 'utf8'); } catch (_) { return null; }
+      return file;
+    };
+    if (!st0.wxPython) { const m = 'Round 2 skipped: no transcription pack Python (Setup)'; log(m); leave([m]); return null; }
     const videos = vids.map((v) => {
       const args = videoArgs(v, { roles: R });
       const vf = videoFiles(v.id);
       return { name: v.name, plan: vf.plan, kind: args.kind, o: placeOpts(v, args, vf.removals, R) };
     }).filter((v) => v.kind !== 'narration');
-    if (!videos.length) return null;
+    if (!videos.length) { const m = 'Round 2 skipped: only narration videos'; log(m); leave([m]); return null; }
     const startedAt = Date.now();
     try {
-      return await round2.runRound2({
+      const r2 = await round2.runRound2({
         label: s.label, dir: files().dir, files: files(), videos, startedAt,
         ask: async (payload) => (await sendWorkerRequest({ ...payload, trace_id: st.traceId }, 'resolve')).data || {},
         phase, log,
@@ -1312,10 +1325,13 @@ function createCutThrough(opts) {
         },
         refineScript: path.join(st0.pipelineDir, 'refine_check.py')
       });
+      if (!r2) { leave(['Round 2 stopped: canceled, first build kept']); return null; }
+      if (!r2.reportFile) r2.reportFile = leave(r2.report || []);
+      return r2;
     } catch (err) {
       const msg = `Round 2 stopped, first build kept: ${errMsg(err)}`;
       log(msg);
-      return { report: [msg] };
+      return { report: [msg], reportFile: leave([msg, ...(err && err.stack ? [String(err.stack)] : [])]) };
     }
   }
 
