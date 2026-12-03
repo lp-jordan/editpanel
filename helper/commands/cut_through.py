@@ -286,6 +286,99 @@ def _timeline_marker_spans(tl: Any, names: List[str]) -> Tuple[List[Dict[str, An
     return out, count, off
 
 
+def fcpxml_marker_spans(xml: str, name: str) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
+    """Duration markers for multicam `name` in a Resolve FCPXML export of a timeline holding it:
+    markers on the multicam itself (its own timeline's ruler: children of <multicam> / <mc-angle>)
+    and on the mc-clip in the spine. Markers on the camera / mic clips inside it are media markers,
+    only counted. Frames from the multicam's start. Returns the spans and counts by place."""
+    import xml.etree.ElementTree as ET
+    from fractions import Fraction
+
+    c = ct_common.load()
+
+    def sec(v: Any) -> Fraction:
+        v = str(v or "0s").rstrip("s")
+        return Fraction(v) if v else Fraction(0)
+
+    root = ET.fromstring(xml)
+    fd = c.frame_duration(xml, {name})
+    counts = {"multicam": 0, "clip": 0, "media": 0, "point": 0}
+    out: List[Dict[str, Any]] = []
+
+    def add(m: Any, at: Fraction, where: str) -> None:
+        dur = sec(m.get("duration"))
+        counts[where] += 1
+        if where == "media":                 # a camera / mic file's own marker: not a span to cut
+            return
+        if dur <= fd:
+            counts["point"] += 1
+            return
+        out.append({"frame": int(round(at / fd)), "duration": int(round(dur / fd)),
+                    "name": str(m.get("value") or ""), "note": str(m.get("note") or ""), "color": ""})
+
+    def walk(el: Any, pos0: Fraction, start0: Fraction) -> None:
+        for ch in el:
+            if ch.tag in ("marker", "chapter-marker"):
+                add(ch, pos0 + sec(ch.get("start")) - start0, "multicam" if el.tag == "mc-angle" else "media")
+            elif "offset" in ch.attrib:
+                pos = pos0 + sec(ch.get("offset")) - start0
+                walk(ch, pos, sec(ch.get("start")))
+
+    for media in root.iter("media"):
+        mc = media.find("multicam")
+        if mc is None or media.get("name") != name:
+            continue
+        tc0 = sec(mc.get("tcStart"))
+        for m in list(mc.findall("marker")) + list(mc.findall("chapter-marker")):
+            at = sec(m.get("start"))
+            add(m, at - tc0 if at >= tc0 else at, "multicam")
+        for ang in mc.findall("mc-angle"):
+            walk(ang, Fraction(0), Fraction(0))
+        for clip in root.iter("mc-clip"):
+            if clip.get("ref") != media.get("id"):
+                continue
+            for m in list(clip.findall("marker")) + list(clip.findall("chapter-marker")):
+                at = sec(m.get("start"))
+                add(m, at - tc0 if at >= tc0 else at, "clip")
+        break
+    seen_frames = set()
+    uniq = []
+    for m in sorted(out, key=lambda x: (x["frame"], x["duration"])):
+        if (m["frame"], m["duration"]) not in seen_frames:   # the same marker read twice (clip + multicam)
+            seen_frames.add((m["frame"], m["duration"]))
+            uniq.append(m)
+    return uniq, counts
+
+
+def _export_marker_spans(project: Any, clip: Any, name: str) -> Tuple[List[Dict[str, Any]], str]:
+    """Export a throwaway timeline holding the multicam (Prep's export) and read markers from it:
+    the only way to reach markers on the multicam's own timeline (Open in Timeline), which the
+    scripting API doesn't show (Jordan 2026-12-03, MC_2 in CLI)."""
+    import shutil
+    import tempfile
+    from .. import resolve_helper as rh
+
+    c = ct_common.load()
+    mp = project.GetMediaPool()
+    cur = _safe(lambda: project.GetCurrentTimeline())
+    tmp = tempfile.mkdtemp(prefix="ct_markers_")
+    try:
+        _, src, _gone = c.export_multicam(rh.resolve, project, mp, clip, "markers", tmp)
+        if cur:
+            _safe(lambda: project.SetCurrentTimeline(cur))
+        if not src:
+            return [], "FCPXML export failed"
+        xml = open(src, encoding="utf-8").read()
+        spans, n = fcpxml_marker_spans(xml, name)
+        total = n["multicam"] + n["clip"]
+        note = (f"export: {total} marker{'' if total == 1 else 's'} on the multicam"
+                + (f" ({n['point']} without a length)" if n["point"] else "")
+                + (f", {n['media']} on clips inside it" if n["media"] else ""))
+        return spans, note
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def marker_spans(project: Any, name: str) -> Dict[str, Any]:
     """Duration markers for the multicam `name`, from wherever they were put (Jordan 2026-12-03:
     12 spans on MC_2 weren't found when only the clip itself was read):
@@ -324,6 +417,18 @@ def marker_spans(project: Any, name: str) -> Dict[str, Any]:
                     "outside": off}
         seen.append(f"timeline {nm}: {count} marker{'' if count == 1 else 's'}"
                     + (f", {off} with a length but not over {name}" if off else ", none with a length"))
+    if not cur:
+        seen.append("no timeline open")
+    # 3. the multicam's own timeline (Open in Timeline): only through an FCPXML export
+    primary = next((c_ for _, c_ in found if _safe(lambda: c_.GetName()) == name), found[0][1] if found else None)
+    if primary is not None:
+        try:
+            spans, note = _export_marker_spans(project, primary, name)
+        except Exception as exc:  # noqa: BLE001 — the reason goes in the page's error
+            spans, note = [], f"export: {exc}"
+        if spans:
+            return {"spans": spans, "source": f"{name}'s own timeline (export)", "bin": None, "multicams": len(found), "seen": seen}
+        seen.append(note)
     return {"spans": [], "source": None, "bin": None, "multicams": len(found), "seen": seen}
 
 
