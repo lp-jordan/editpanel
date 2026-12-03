@@ -4064,6 +4064,30 @@ app.whenReady().then(() => {
     }
   });
 
+  // ── Ingest history (Prep page) ──────────────────────────────
+  ipcMain.handle('ingest:history', async (_, limit = 300) => {
+    if (!jobsDb) return { ok: false, error: 'DB not available' };
+    try {
+      return { ok: true, data: jobsDb.listIngestHistory(limit) };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  });
+  ipcMain.handle('ingest:show', async (_, p) => {
+    if (typeof p !== 'string' || !p) return { ok: false, error: 'no path' };
+    try {
+      const st = fs.statSync(p);
+      if (st.isDirectory()) {
+        const err = await shell.openPath(p);
+        return err ? { ok: false, error: err } : { ok: true };
+      }
+      shell.showItemInFolder(p);
+      return { ok: true };
+    } catch (_) {
+      return { ok: false, error: 'Not found — it may have been moved or the drive is not connected.' };
+    }
+  });
+
   // ── Export / render ─────────────────────────────────────────
   // Queue the render (lp_base_export), optionally start it, and hand it to the
   // main-process tracker so it runs in the background and reports progress to

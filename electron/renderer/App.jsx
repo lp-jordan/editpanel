@@ -1311,6 +1311,7 @@ function App() {
               to browse every render (editpanel-queued + reconciled orphans).
               focusToken lets the Jobs-tab pill (above) snap the panel open +
               filter to Unassigned in one motion. */}
+          {route === '/prep' && <IngestHistoryPanel />}
           {route === '/deliver' && <ExportsPanel focusToken={exportsFocusToken} focusFilter={exportsFocusFilter} resolveProject={project} />}
         </main>
       </div>

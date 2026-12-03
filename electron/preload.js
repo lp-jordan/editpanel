@@ -338,6 +338,13 @@ contextBridge.exposeInMainWorld('cardIngestAPI', {
 });
 
 // Other online editpanel machines (pulled from LPOS with each heartbeat).
+contextBridge.exposeInMainWorld('ingestAPI', {
+  /** Every ATEM pull + card ingest on this machine, newest first. */
+  history(limit = 300) { return ipcRenderer.invoke('ingest:history', limit); },
+  /** Open a folder, or reveal a file in its folder. */
+  show(p) { return ipcRenderer.invoke('ingest:show', p); },
+});
+
 contextBridge.exposeInMainWorld('peersAPI', {
   list() {
     return ipcRenderer.invoke('peers:list');

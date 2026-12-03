@@ -662,6 +662,106 @@ class JobsDb {
     ).run(Date.now());
   }
 
+  // ─── Ingest history (ATEM pulls + card ingests, one list) ─
+
+  /**
+   * Every ingest run on this machine, newest first: what came in, when, and
+   * where it went. Read-only view over atem_ingest_log/files and
+   * card_ingest_runs (report_json) — nothing new is recorded for it.
+   */
+  listIngestHistory(limit = 300) {
+    const out = [];
+
+    const atemLogs = this.db.prepare(
+      `SELECT * FROM atem_ingest_log ORDER BY started_at DESC LIMIT ?`
+    ).all(limit);
+    const atemFiles = this.db.prepare(
+      `SELECT filename, dest_path, cam_number, size_bytes, state, error
+         FROM atem_ingest_files WHERE log_id = ? ORDER BY cam_number, filename`
+    );
+    for (const log of atemLogs) {
+      const files = atemFiles.all(log.id).map(f => ({
+        name: f.filename,
+        destName: f.dest_path ? f.dest_path.split(/[\\/]/).pop() : f.filename,
+        path: f.dest_path || '',
+        size: f.size_bytes || 0,
+        state: f.state === 'done' ? 'copied' : f.state,
+        group: f.cam_number != null ? `CAM ${f.cam_number}` : '',
+        error: f.error || null,
+      }));
+      out.push({
+        kind: 'atem',
+        id: `atem-${log.id}`,
+        startedAt: log.started_at,
+        finishedAt: log.finished_at,
+        state: log.state === 'completed' ? 'done' : log.state,
+        title: log.session,
+        source: log.ftp_host,
+        dests: [log.dest],
+        error: log.error || null,
+        files,
+      });
+    }
+
+    const cardRuns = this.db.prepare(
+      `SELECT * FROM card_ingest_runs ORDER BY started_at DESC LIMIT ?`
+    ).all(limit);
+    const cardLedger = this.db.prepare(
+      `SELECT card_label, original_name, dest_name, dest_path, size_bytes
+         FROM card_ingest_files WHERE run_id = ? ORDER BY ingested_at`
+    );
+    for (const r of cardRuns) {
+      let run = null;
+      try { run = r.report_json ? JSON.parse(r.report_json) : null; } catch (_) { run = null; }
+      const cards = Array.isArray(run?.cards) ? run.cards : [];
+      let files = [];
+      const dests = new Set();
+      const labels = [];
+      if (cards.length) {
+        for (const c of cards) {
+          if (c.label) labels.push(c.label);
+          if (c.dest) dests.add(c.dest);
+          if (c.stillDest) dests.add(c.stillDest);
+          for (const f of c.files || []) {
+            const destName = f.destName || f.name;
+            const p = f.where || (f.dest ? `${f.dest.replace(/[\\/]+$/, '')}${f.dest.includes('\\') ? '\\' : '/'}${destName}` : '');
+            files.push({
+              name: f.name, destName, path: p, size: f.size || 0, state: f.state,
+              group: c.label || '', error: f.error || null,
+            });
+          }
+        }
+      } else {
+        // Interrupted before a report was saved: the ledger still has what landed.
+        for (const f of cardLedger.all(r.id)) {
+          if (f.card_label && !labels.includes(f.card_label)) labels.push(f.card_label);
+          const dir = f.dest_path.slice(0, Math.max(f.dest_path.lastIndexOf('/'), f.dest_path.lastIndexOf('\\')));
+          if (dir) dests.add(dir);
+          files.push({
+            name: f.original_name, destName: f.dest_name, path: f.dest_path, size: f.size_bytes || 0,
+            state: 'copied', group: f.card_label || '', error: null,
+          });
+        }
+      }
+      out.push({
+        kind: 'card',
+        id: r.id,
+        startedAt: r.started_at,
+        finishedAt: r.finished_at,
+        state: r.state,
+        title: labels.join(', ') || 'Card',
+        source: '',
+        dests: [...dests],
+        safeToFormat: cards.length > 0 && cards.every(c => c.report?.safeToFormat),
+        error: null,
+        files,
+      });
+    }
+
+    out.sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
+    return out.slice(0, limit);
+  }
+
   // ─── Export / render runs ─────────────────────────────────
 
   // ─── Editing dashboard outbox ─────────────────────────────

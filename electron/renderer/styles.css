@@ -5421,3 +5421,66 @@ button.status-bar-chip-btn:disabled {
 .ct-queue-pick { display: flex; align-items: center; gap: 10px; cursor: pointer; }
 @media (max-width: 760px) { .ct-queue-row { grid-template-columns: minmax(0, 1fr) auto; } .ct-queue-steps, .ct-queue-state { grid-column: 1 / -1; } }
 .ct-queue-audio { font-weight: 600; }
+
+/* ─── Ingest history (Prep page) ─────────────────────────────────────── */
+/* Reuses the .exports-* panel/row chrome; these are the extras. */
+.ih-search { width: 280px; padding: 6px 10px; font-size: 0.8rem; }
+.ih-row-head { cursor: pointer; }
+.ih-chevron { display: inline-flex; color: var(--text-dim); }
+.ih-chevron svg { transition: transform 0.15s ease; }
+.ih-chevron.open svg { transform: rotate(90deg); }
+.ih-kind {
+  flex-shrink: 0;
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+.ih-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  padding-left: 17px;
+}
+.ih-path {
+  appearance: none;
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: var(--text-muted);
+  cursor: pointer;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.ih-path:hover { color: var(--accent-strong); text-decoration: underline; }
+.ih-files {
+  margin: 6px 0 4px 17px;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border);
+  padding-top: 4px;
+}
+.ih-file {
+  display: grid;
+  grid-template-columns: auto minmax(120px, 1.2fr) 64px 92px minmax(0, 2fr);
+  align-items: center;
+  gap: 10px;
+  font-size: 0.74rem;
+  padding: 2px 0;
+  color: var(--text);
+}
+.ih-file-empty { display: block; color: var(--text-dim); }
+.ih-file-group { color: var(--text-dim); white-space: nowrap; }
+.ih-file-name, .ih-file-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ih-file-size { color: var(--text-muted); text-align: right; }
+.ih-file-state { color: var(--text-muted); white-space: nowrap; }
+.ih-file-failed .ih-file-state, .ih-file-unfinalized .ih-file-state { color: var(--danger); }
+.ih-file-path { color: var(--text-dim); font-size: 0.7rem; }
