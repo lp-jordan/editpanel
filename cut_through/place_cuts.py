@@ -55,6 +55,18 @@ def _common():
 
 cam_no = _common().cam_no
 
+
+def _gate():
+    """mic_gate.py from this script's own folder (loaded once)."""
+    import importlib.util
+    if "_GATE" not in globals():
+        spec = importlib.util.spec_from_file_location(
+            "cut_through_mic_gate", os.path.join(os.path.dirname(os.path.abspath(__file__)), "mic_gate.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        globals()["_GATE"] = mod
+    return globals()["_GATE"]
+
 PAUSE_MAX, PAUSE_LEFT = 30, 11            # frames: silences longer than this are trimmed to this (defaults; the
                                            # removals file's "pauses" sets them per delivery)
 LEN = {"wide": 228, "punch": 209, "extra": 132}   # 9.5 s / 8.7 s / 5.5 s at 24 fps
@@ -765,43 +777,10 @@ def main(argv) -> None:
     camera = day.get("audio_source") == "camera"
     mics = {} if camera else {talker: [[a, b] for a, b in kept]}
     if multi and not camera:
-        # conversation mic gating (style guide, measured): each mic is open while its owner talks
-        # (5 fr before, 8 after); a short backchannel that steps on the other talker stays closed
-        BACK = {"right", "yeah", "yes", "mm-hmm", "-hmm", "hmm", "mm", "uh-huh", "okay", "sure", "correct",
-                "absolutely", "exactly", "um", "uh", "so", "and", "yep", "wow", "gosh", "agree", "i"}
-
-        def stretches(ws):
-            out = []
-            for w in ws:
-                if out and w["s"] - out[-1]["e"] <= 24:
-                    out[-1]["e"] = max(out[-1]["e"], w["e"])
-                    out[-1]["w"].append(w["w"])
-                else:
-                    out.append({"s": w["s"], "e": w["e"], "w": [w["w"]]})
-            return out
-
-        def backchannel(st):
-            toks = [re.sub(r"[^a-z\-']", "", x.lower()) for x in st["w"]]
-            return len(toks) <= 3 and all(t in BACK or not t for t in toks)
-
-        by = {p: stretches([w for w in W if w["mic"] == p]) for p in people}
-        mics = {}
-        DUCK = -2.5                                   # Jordan, 2026-11-05: a "yeah" that steps on the
-        for p in people:                              # talker is opened, 2-fr crossfaded both ends, -2.5 dB
-            others = [x for q in people if q != p for x in by[q] if not backchannel(x)]
-            opens, ducks = [], []
-            for st in by[p]:
-                if backchannel(st) and any(x["s"] < st["e"] and st["s"] < x["e"] for x in others):
-                    ducks.append([int(st["s"]) - 3, int(st["e"]) + 4, DUCK])
-                    continue
-                a, b = int(st["s"]) - 5, int(st["e"]) + 8
-                if opens and a <= opens[-1][1] + 12:
-                    opens[-1][1] = max(opens[-1][1], b)
-                else:
-                    opens.append([a, b])
-            # a backchannel already inside (or touching) a full open stays at full level
-            ducks = [d for d in ducks if not any(a - 2 <= d[1] and d[0] <= b + 2 for a, b in opens)]
-            mics[p] = sorted(opens + ducks)
+        # conversation mic gating (mic_gate.py, Jordan 2026-12-04): each mic is open around its
+        # owner's words and wherever its levels say its person is making sound (laughs, overlaps,
+        # word edges); a short backchannel that steps on the other talker opens at -2.5 dB
+        mics = _gate().gate(W, people, _gate().load_levels(o["levels"]) if o.get("levels") else None, start, end)
     if not camera and len(every_mic) > 1 and not multi:
         # the day's other mics stay closed, but keep their tracks: every video of a day has the
         # same audio layout, so one joined build puts each person on the same track
