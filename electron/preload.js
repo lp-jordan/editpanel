@@ -256,7 +256,7 @@ contextBridge.exposeInMainWorld('cutThroughAPI', {
   submitBatch: () => ipcRenderer.invoke('cut-through:batch-submit'),
   refreshBatch: () => ipcRenderer.invoke('cut-through:batch-refresh'),
   cancelBatch: () => ipcRenderer.invoke('cut-through:batch-cancel'),
-  collectBatch: () => ipcRenderer.invoke('cut-through:batch-collect'),
+  collectBatch: (a) => ipcRenderer.invoke('cut-through:batch-collect', a || {}),
   openFile: (p) => ipcRenderer.invoke('cut-through:open-file', p),
   onUpdate(callback) {
     const handler = (_event, data) => callback(data);

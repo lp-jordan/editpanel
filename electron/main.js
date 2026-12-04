@@ -3894,7 +3894,7 @@ app.whenReady().then(() => {
   ipcMain.handle('cut-through:batch-submit', ctCall(() => cutThrough.submitBatch()));
   ipcMain.handle('cut-through:batch-refresh', ctCall(() => cutThrough.refreshBatch()));
   ipcMain.handle('cut-through:batch-cancel', ctCall(() => cutThrough.cancelBatch()));
-  ipcMain.handle('cut-through:batch-collect', ctCall(() => cutThrough.collectBatch()));
+  ipcMain.handle('cut-through:batch-collect', ctCall((a) => cutThrough.collectBatch({ retry: Boolean(a.retry) })));
   ipcMain.handle('cut-through:open-file', async (_e, p) => {
     if (typeof p !== 'string' || !p) return { ok: false, error: 'No report file' };
     if (!fs.existsSync(p)) return { ok: false, error: `Not found: ${p}` };

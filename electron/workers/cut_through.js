@@ -196,6 +196,15 @@ function mtime(p) {
   try { return fs.statSync(p).mtimeMs; } catch (_) { return null; }
 }
 
+/** Did a step write p? Its time stamp changed since `before` (taken just before the step), or it's
+ *  newer than the start. The stamp comes from the file's disk (the NAS's clock), so a run machine
+ *  whose clock runs a few seconds fast (LP1, 2026-12-03: ~2.3 s) can't fail a file it just wrote. */
+function stampOf(p) { return { p, m: mtime(p) }; }
+function wroteSince(p, before, started) {
+  const m = mtime(p);
+  return m != null && ((before && before.p === p && m !== before.m) || m >= started - 2000);
+}
+
 function readLines(p) {
   try { return fs.readFileSync(p, 'utf8').split(/\r?\n/).filter((l, i, a) => l || i < a.length - 1); } catch (_) { return null; }
 }
@@ -1231,6 +1240,7 @@ function createCutThrough(opts) {
   async function runPrep({ audioAngle } = {}) {
     if (!s.mc) throw new Error('Pick a multicam first');
     const started = Date.now();
+    const before = stampOf(files().day);            // the file's own clock (the NAS's), not this machine's
     const onlyTimeline = (s.audioTimelines || []).some((t) => t.name === s.mc) && !(s.multicams || []).some((m) => m.name === s.mc);
     if (onlyTimeline && s.source !== 'timeline') s.source = 'timeline';
     const out = s.source === 'timeline'
@@ -1238,7 +1248,7 @@ function createCutThrough(opts) {
       : await runStep('prep', 'prepare_multicam.py', { LABEL: s.label, MC: s.mc, OUT_DIR: runDir(), ...(audioAngle ? { AUDIO_ANGLE: String(audioAngle) } : {}) });
     let error = out.error;
     const f = files();
-    if (!error && !(mtime(f.day) >= started - 2000)) error = `day_${s.label}.json was not written`;
+    if (!error && !wroteSince(f.day, before, started)) error = `day_${s.label}.json was not written`;
     const day = readJson(f.day);
     finish('prep', { error, report: out.lines, reportFile: f.prepReport, data: day && !error ? prepData(day) : null });
     return snapshot();
@@ -1616,6 +1626,7 @@ function createCutThrough(opts) {
     let lastAngle = null;
     st.progress = { angle: null, pct: 0, doneMin: 0, totalMin: 0, mic: 0, mics: plan.length, overall: 0, phase: 'Starting' };
     const started = Date.now();
+    const before = stampOf(files().words);            // the file's own clock (the NAS's), not this machine's
     const args = [path.join(pipelineDir, 'transcribe.py'), s.label, `dir=${runDir()}`, ...(mins ? [`minutes=${mins}`] : []),
       ...(verbatim ? ['verbatim=1'] : [])];
     const res = await runChild('transcribe', wxPython, args, {
@@ -1644,7 +1655,7 @@ function createCutThrough(opts) {
     let error = res.error;
     if (!error && res.code !== 0 && !canceled) error = exitError('transcribe', 'transcribe.py', res.code);
     const f = files();
-    if (!error && !canceled && !(mtime(f.words) >= started - 2000)) error = `words_${s.label}.json was not written`;
+    if (!error && !canceled && !wroteSince(f.words, before, started)) error = `words_${s.label}.json was not written`;
     // Success: the script's own report. Failure/cancel: this run's output (an
     // older transcribe_<LABEL>.txt would hide the traceback).
     if (error || canceled) {
@@ -1785,6 +1796,7 @@ function createCutThrough(opts) {
     st.progress = { phase: 'Getting ready', phaseAt: Date.now(), bar: null };
     emit();
     const started = Date.now();
+    const before = stampOf(files().plan);            // the file's own clock (the NAS's), not this machine's
     // what each angle is: the page's roles (saved for this project), else the saved/usual ones
     if (roleMap && typeof roleMap === 'object') saveAngleRoles(roleMap);
     saveSliderShows(showsMap);
@@ -1845,7 +1857,7 @@ function createCutThrough(opts) {
     const res = await runPlanner(o);   // the Claude edit's placer, solo or conversation
     let error = res.error;
     if (!error && res.code !== 0) error = exitError('plan', PLACER, res.code);
-    if (!error && !(mtime(f.plan) >= started - 2000)) error = `${s.label}_plan.json was not written`;
+    if (!error && !wroteSince(f.plan, before, started)) error = `${s.label}_plan.json was not written`;
     if (!error) error = await secondPass(o, kind);
     // a section plan replaces a per-video one: Build makes the one "<LABEL> rough cut" again
     if (!error && s.videos && s.videos.active) writeVideos({ ...s.videos, active: false });
@@ -2337,10 +2349,11 @@ function createCutThrough(opts) {
     const vf = videoFiles(v.id);
     const o = placeOpts(v, args, removalsFile, R);
     const started = Date.now();
+    const before = stampOf(videoFiles(v.id).plan);            // the file's own clock (the NAS's), not this machine's
     const res = await runPlanner(o);
     let error = res.error;
     if (!error && res.code !== 0) error = exitError('plan', PLACER, res.code);
-    if (!error && !(mtime(vf.plan) >= started - 2000)) error = `${path.basename(vf.plan)} was not written`;
+    if (!error && !wroteSince(vf.plan, before, started)) error = `${path.basename(vf.plan)} was not written`;
     if (!error) error = await secondPass(o, args.kind);
     return { error, summary: error ? null : planSummary(readJson(vf.plan)) };
   }
@@ -2576,9 +2589,12 @@ function createCutThrough(opts) {
   }
 
   /** Batch, step 3: read every answer back and place its cuts (same as a live edit, at half price). */
-  async function collectBatch() {
+  /** retry: the batch was collected but some videos came out failed: read Claude's saved answers
+   *  again for those only (nothing re-billed or re-logged; answers stay at Anthropic for 29 days). */
+  async function collectBatch({ retry = false } = {}) {
     const b = s.videos && s.videos.batch;
     if (!b || !b.id) throw new Error('No batch to collect');
+    if (retry && !b.collected) throw new Error('This batch was never collected: Collect it first');
     const st = begin('plan');
     return inStep('plan', st, async () => {
       st.progress = { phase: 'Reading the batch results', phaseAt: Date.now(), bar: null };
@@ -2601,6 +2617,7 @@ function createCutThrough(opts) {
         const v = s.videos.videos.find((x) => x.id === id);
         const item = b.items[id];
         if (!v) continue;
+        if (retry && v.plan && v.plan.status === 'planned') continue;
         st.progress = { phase: `${v.name} · placing the cuts`, phaseAt: Date.now(), bar: Math.round((k / ids.length) * 100) };
         emit();
         pushLog('plan', `── ${v.name} ──`);
@@ -2628,14 +2645,14 @@ function createCutThrough(opts) {
           const minutes = nParts > 1 ? null : (item.args.minutes || v.minutes);
           try {
             const res = claude.readMessage(result.message, b.model);
-            claude.logCost({ costsDir: st0.filesDir, outDir: f.dir, label: args.label, step: 'batch_plan', model: res.model, effort: args.effort, usage: res.usage, factor: 0.5,
+            if (!retry) claude.logCost({ costsDir: st0.filesDir, outDir: f.dir, label: args.label, step: 'batch_plan', model: res.model, effort: args.effort, usage: res.usage, factor: 0.5,
               minutes, kind: item.args.kind });
             const c = claude.costOf(res.model, res.usage, 0.5);
             cost = (cost || 0) + c;
-            spent += c;
+            if (!retry) spent += c;
             answers[k] = res;
           } catch (err) {
-            if (err.usage) {
+            if (err.usage && !retry) {
               const c = claude.costOf(err.model || b.model, err.usage, 0.5);
               claude.logCost({ costsDir: st0.filesDir, outDir: f.dir, label: args.label, step: 'batch_plan_failed', model: err.model || b.model, effort: args.effort, usage: err.usage, factor: 0.5,
                 minutes, kind: item.args.kind });
@@ -2662,8 +2679,10 @@ function createCutThrough(opts) {
         else n += 1;
         setVideoPlan(id, error ? { status: 'failed', error, via: 'batch' } : { status: 'planned', via: 'batch', cost, summary });
       }
-      writeVideos({ ...s.videos, active: true, batch: { ...s.videos.batch, collected: true, collectError: null, collectedAt: Date.now(), spent: Math.round(spent * 1000) / 1000 } });
-      pushLog('plan', `Batch collected: ${n} of ${ids.length} video(s) planned, $${spent.toFixed(2)}`);
+      const total = retry ? (b.spent || 0) : Math.round(spent * 1000) / 1000;
+      writeVideos({ ...s.videos, active: true, batch: { ...s.videos.batch, collected: true, collectError: null, collectedAt: Date.now(), spent: total } });
+      pushLog('plan', retry ? `Batch collected again: ${n} more video(s) planned, nothing re-billed`
+        : `Batch collected: ${n} of ${ids.length} video(s) planned, $${spent.toFixed(2)}`);
       finish('plan', { error: n ? null : 'No video in the batch was planned', report: st.log.slice(), reportFile: saveLog('plan'), data: videosSummary() });
       return snapshot();
     });

@@ -712,6 +712,8 @@ function CutThroughPage({ connected }) {
   const batchLive = Boolean(batch && ['in_progress', 'canceling'].includes(batch.status));
   const batchDraft = Boolean(batch && batch.status === 'draft');
   const batchToCollect = Boolean(batch && batch.status === 'ended' && !batch.collected);
+  const batchRetry = Boolean(batch && batch.status === 'ended' && batch.collected
+    && list.some((v) => (batch.items || {})[v.id] && v.plan && v.plan.status === 'failed'));
   const batchWaiting = ctBatchWaiting(vids);   // a batch still points at this transcript
   const soloDefault = ['scripted', 'free', 'stage'].includes(planForm.delivery) ? planForm.delivery : 'scripted';
   const lposPick = ct.settings.lposProject;
@@ -1262,6 +1264,10 @@ function CutThroughPage({ connected }) {
               )}
               {!batchDraft && !batchLive && (
                 <span className="dim">{batch.collected ? 'Collected' : 'Ended'}{batch.spent != null ? ` · ${ctMoney(batch.spent)}` : ''}</span>
+              )}
+              {batchRetry && (
+                <button type="button" className="btn small" disabled={busy} title="Free: reuses Claude's answers from this batch"
+                  onClick={() => call('plan', () => api.collectBatch({ retry: true }))}>Collect again</button>
               )}
               {batch.collectError && <span className="tag danger">{batch.collectError}</span>}
             </CtRow>
