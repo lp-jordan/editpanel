@@ -130,7 +130,14 @@ def gate(words, people, levels, lo, hi, use_levels=True):
             else:
                 opens.append([a - LEVEL_PRE, b + HOLD])
         opens = _merge(opens)
-        # a duck inside (or touching) a full open stays at full level
-        ducks = [d for d in _merge(ducks) if not any(a - 2 <= d[1] and d[0] <= b + 2 for a, b in opens)]
+        # a duck inside (or touching) a full open plays at full level: the open grows to cover all of
+        # it (dropping the duck alone left the part outside the open shut)
+        ducks = _merge(ducks)
+        while True:
+            touch = [d for d in ducks if any(a - 2 <= d[1] and d[0] <= b + 2 for a, b in opens)]
+            if not touch:
+                break
+            opens = _merge(opens + touch)
+            ducks = [d for d in ducks if d not in touch]
         mics[p] = sorted(opens + [[a, b, DUCK] for a, b in ducks])
     return mics
