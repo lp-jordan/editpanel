@@ -2532,8 +2532,12 @@ function createCutThrough(opts) {
     const { from, to } = s.marks;
     const v = s.videos.videos.find((x) => x.marked && x.from < to && x.to > from);
     if (!v) throw new Error('No recording inside that In/Out');
-    if (!v.include) updateVideo(v.id, { include: true });
-    if (delivery && delivery !== v.delivery) updateVideo(v.id, { delivery });
+    // plan it as the live section Plan would: the day's kind (solo / conversation) and the section's delivery
+    const kind = planKind(s.day) === 'convo' ? 'convo' : 'solo';
+    const dlv = claude.DELIVERY[delivery] && !['narration'].includes(delivery) && !(kind === 'solo' && delivery === 'convo') ? delivery : null;
+    const talker = kind === 'solo' ? v.talker || (readJson(files().words)?.mics || [])[0] || null : null;
+    writeVideos({ ...s.videos, videos: s.videos.videos.map((x) => (x.id === v.id
+      ? { ...x, include: true, kind, ...(dlv ? { delivery: dlv } : {}), ...(kind === 'solo' ? { talker } : {}) } : x)) });
     return prepareBatch({ ids: [v.id], roles, sliderShows: shows, direction: note, delivery });
   }
 
