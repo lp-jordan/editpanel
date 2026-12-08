@@ -74,6 +74,7 @@ MIN_SHOT = 60                              # 2.5 s
 OPEN_WIDE = 96                             # the opening wide holds ~4 s
 HEAD, TAIL = 18, 24                        # frames kept before the first / after the last word
 BEAT = 6                                   # extra air after a finished thought (Claude's `beats`; Jordan: 5–6 fr)
+LONG_PAUSE = 36                            # frames: a pause trim saving more than this is never given back
 STRAY_GAP_SEC, STRAY_DB, STRAY_RUN = 1.4, 15, 2    # stray word: gap after it (s), dB under speech, most in a row
 
 
@@ -475,8 +476,10 @@ def main(argv) -> None:
         return out
 
     # every removal costs an angle change, so a scrap of speech shorter than a shot between two
-    # removals would flash on screen: give back the optional removal (a pause trim) beside it
-    optional = lambda r: r["why"].startswith("pause")
+    # removals would flash on screen: give back the optional removal (a pause trim) beside it —
+    # unless it takes out more than LONG_PAUSE: a short shot beats seconds of dead air (ELEVATE_MC_6
+    # Compare 2026-12-08: 4.3 s / 3.2 s / 2.2 s pauses kept this way, all cut by Jordan)
+    optional = lambda r: r["why"].startswith("pause") and r["to"] - r["from"] <= LONG_PAUSE
     changed = not narr                                  # narration: no picture, so no shot to flash
     while changed:
         changed = False
@@ -489,6 +492,14 @@ def main(argv) -> None:
                 changed = True
                 break
     kept = [k for k in kept_of(merged) if k[1] - k[0] >= 6]          # crumbs between two removals
+    # a wordless sliver before Claude's pre-roll cut / after its post-roll cut (the video's range runs
+    # a few frames past the transcript) took the head / tail air below, so the real first line opened
+    # on its first word and the last one ended short (ELEVATE_MC_6 Compare 2026-12-08: 11 of 17 heads)
+    has_word = lambda k: any(k[0] <= w["s"] < k[1] for w in W)
+    while len(kept) > 1 and not has_word(kept[0]):
+        kept.pop(0)
+    while len(kept) > 1 and not has_word(kept[-1]):
+        kept.pop()
 
     # head and tail from the waveform (Jordan's rule): the 8-frame fade-in ends 3 frames before the
     # first sound, and the 8-frame fade-out starts at least 3 frames after the last sound
@@ -497,6 +508,10 @@ def main(argv) -> None:
         a0 = kept[0][0]
         first = next((f for f in range(a0, kept[0][1]) if sound(f)), None)
         if first is not None:
+            # the pre-roll cut can land inside the opening word's onset: walk back to where it starts,
+            # so that onset isn't taken for the cut pre-roll's sound (which pinned the head ON the word)
+            while first > max(0, a0 - 12) and sound(first - 1):
+                first -= 1
             prev = next((f for f in range(first - 1, max(0, first - 120), -1) if sound(f) and removed(f)), None)
             if "head" in gp:                                   # to the first word, past any breath before it
                 head = int(next((w["s"] for w in W if a0 <= w["s"] < kept[0][1]), first)) - int(gp["head"])
@@ -509,14 +524,23 @@ def main(argv) -> None:
         last = next((f for f in range(b0 - 1, kept[-1][0], -1) if sound(f)), None)
         if last is not None:
             nxt = next((f for f in range(last + 1, last + 120) if sound(f) and removed(f)), None)
-            if "tail" in gp and sum(sound(f) for f in range(last + 1, last + 17)) < 12:
+            nw = lw_end = None
+            if "tail" in gp:
                 # the last word's own decay can run on into a removed post-roll: only a new onset
-                # (4 quiet frames before it) is the post-roll; 12 of 16 still sounding = it touches
+                # (4 quiet frames before it) or the next removed word is the post-roll. On noisy camera
+                # audio nothing goes quiet, and "the next sounding frame" ended B12 before its last
+                # word did (ELEVATE_MC_6, 2026-12-08)
                 nxt = next((f for f in range(last + 5, last + 120)
                             if sound(f) and removed(f) and not any(sound(g) for g in range(f - 4, f))), None)
+                nw = next((int(w["s"]) for w in W if w["s"] >= b0 and removed(int(w["s"]))), None)
+                if nw is not None:
+                    nxt = nw if nxt is None else min(nxt, nw)
+                lw_end = max((w["e"] for w in W if kept[-1][0] <= w["s"] < b0), default=None)
             tail = last + 1 + int(gp.get("tail", AIR + FADE))
             if nxt is not None:
                 tail = min(tail, nxt - AIR)                    # never take in the cut post-roll
+            if lw_end is not None:                             # …and never end inside the last kept word
+                tail = max(tail, min(math.ceil(lw_end) + AIR, nw if nw is not None else end))
             gap = next((r["from"] for r in merged if "editorial" in r["why"] and r["from"] > last), None)
             tail = min(tail, gap if gap is not None else end)  # never past the recording
             kept[-1][1] = max(kept[-1][0] + 1, tail)

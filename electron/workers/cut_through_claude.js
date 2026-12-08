@@ -48,7 +48,7 @@ const DELIVERY = {
 // ~2 before the incoming one (raised to 3, Jordan 2026-11-10); ~6 fr before the first word, 24 after the last
 // narration (audiobook, 2026-11-12 first cut — tune on the first real book): gaps over ~1.25 s (between takes, page
 // turns) go down to ~0.75 s; ~10 fr of air after the outgoing word, 4 before the incoming one; 12 fr before the first word
-const PAUSES = { narration: { max: 30, left: 18, min_save: 0, before: 4, join_after: 10, head: 12, tail: 36 }, scripted: { max: 20, left: 12, min_save: 0, before: 3, join_after: 10, head: 6, tail: 24 }, stage: { max: 36, left: 18, min_save: 36 }, convo: { max: 48, left: 18, min_save: 24 } };
+const PAUSES = { narration: { max: 30, left: 18, min_save: 0, before: 4, join_after: 10, head: 12, tail: 36 }, scripted: { max: 20, left: 12, min_save: 0, before: 3, join_after: 10, head: 9, tail: 24 }, stage: { max: 36, left: 18, min_save: 36 }, convo: { max: 48, left: 18, min_save: 24 } };
 const LINE_GAP_SEC = 0.6;
 const MAX_WORDS = 15000;           // ≈ 2.4 h of talk ≈ $1.75 on Opus: the most one Claude pass may take
 const SHOW_PAUSE_SEC = 1.5;
@@ -329,6 +329,39 @@ function validateRemovals(removals, nTokens) {
     }
   }
   return { ok: merged, problems };
+}
+
+/**
+ * The retake plays whole (Jordan, ELEVATE_MC_6 Compare 2026-12-08): a retake / flub removal whose last
+ * words are the same words kept right before it ("…The first [one is… No,] The first one is…")
+ * keeps take 1's opening glued to take 2. Slide the removal back over those words: the kept text is
+ * the same, but the later take now plays unbroken. Only when the removal is longer than the match
+ * (a pure doubled word may be a transcription double) and the words before are kept, heard words.
+ * Returns {ok (re-merged), slid: [{from, to, k, words}]}.
+ */
+const SPLICE_KINDS = /retake|flub|false_start|self_correction/;
+const SPLICE_MAX = 8;
+function slideSplices(tokens, removals) {
+  const norm = (t) => (t && t.kind !== 'u' ? String(t.text || '').toLowerCase().replace(/[^a-z0-9']/g, '') : null);
+  const out = removals.map((r) => ({ ...r }));
+  const slid = [];
+  out.forEach((r, i) => {
+    if (!SPLICE_KINDS.test(r.kind)) return;
+    const floor = i > 0 ? out[i - 1].to + 1 : 0;
+    for (let k = Math.min(SPLICE_MAX, r.to - r.from, r.from - floor); k >= 1; k--) {
+      let same = true;
+      for (let j = 0; j < k && same; j++) {
+        const a = norm(tokens[r.from - k + j]);
+        same = !!a && a === norm(tokens[r.to - k + 1 + j]);
+      }
+      if (!same) continue;
+      slid.push({ from: r.from, to: r.to, k, words: tokens.slice(r.from - k, r.from).map((t) => t.text).join(' ') });
+      r.from -= k;
+      r.to -= k;
+      break;
+    }
+  });
+  return { ok: validateRemovals(out, tokens.length).ok, slid };
 }
 
 /**
@@ -653,8 +686,10 @@ async function planWithClaude(o) {
  */
 function finishPlan(ctx, res, { outDir, seconds = 0, factor = 1, via = '' }) {
   const { label, tokens, s0, e0, frameSec, angles, effort, delivery, direction, energy } = ctx;
-  const { ok, problems } = validateRemovals(res.parsed.removals, tokens.length);
+  const v = validateRemovals(res.parsed.removals, tokens.length);
+  const { problems } = v;
   problems.unshift(...(res.problems || []));
+  const { ok, slid } = slideSplices(tokens, v.ok);
   const spans = toFrameSpans(tokens, ok, { start: s0, end: e0 });
   const sv = validateShots(res.parsed.shots, ok, tokens.length, angles);
   problems.push(...sv.problems);
@@ -691,6 +726,7 @@ function finishPlan(ctx, res, { outDir, seconds = 0, factor = 1, via = '' }) {
     `Claude (${res.model}, effort ${effort}, ${delivery}${via ? `, ${via}` : ''}): ${ok.length} removals (${Object.entries(byKind).map(([k, v]) => `${k} ${v}`).join(', ') || 'none'}), ` +
       `${removedSec.toFixed(0)} s removed, ${sv.ok.length} shots — ${seconds}s, $${cost.toFixed(3)} (${(res.usage || {}).input_tokens || 0} in / ${(res.usage || {}).output_tokens || 0} out tokens)`,
     ...ok.map((r) => `  ${r.from}–${r.to} [${clock(tokens[r.from].s * frameSec)}] ${r.kind}: ${r.reason}`),
+    ...slid.map((x) => `  retake plays whole: ${x.from}–${x.to} moved back ${x.k} word(s) over "${x.words}"`),
     ...(beats.length ? [`  beats: ${beats.length} (a few more frames of air after a finished thought)`] : []),
     ...notes.map((n) => `  check${Number.isInteger(n.at) && tokens[n.at] ? ` [${clock(tokens[n.at].s * frameSec)}]` : ''}: ${n.note}`),
     ...problems.map((p) => `  ⚠ ${p}`)
@@ -698,5 +734,5 @@ function finishPlan(ctx, res, { outDir, seconds = 0, factor = 1, via = '' }) {
   return { removalsFile, claudeFile, lines, cost, problems };
 }
 
-module.exports = { planWithClaude, preparePlan, finishPlan, mergeParts, partRanges, manuscriptSlice, readMessage, makeClient, logCost, renderTranscript, costOf,
+module.exports = { planWithClaude, preparePlan, finishPlan, slideSplices, mergeParts, partRanges, manuscriptSlice, readMessage, makeClient, logCost, renderTranscript, costOf,
   DEFAULT_MODEL, DELIVERY, PRICES, PART };

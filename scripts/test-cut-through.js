@@ -56,6 +56,22 @@ fs.mkdirSync(FAKE_PIPELINE, { recursive: true });
   assert.deepStrictEqual([e1.live, e1.batch, e1.guess], [0.8, 0.4, false]);       // 2·0.014 + 30·0.0256 = 0.796
   assert.strictEqual(est.estimateCost([{ minutes: 10, kind: 'solo' }], rates, { ...opts, model: 'claude-sonnet-5-5' }).live, 0.14);   // half the price
   assert.ok(est.estimateCost([{ minutes: 10, kind: 'convo' }], rates, opts).guess);
+  // the retake plays whole (2026-12-08): a retake ending on the words kept right before it slides back
+  {
+    const toks = (str) => str.split(' ').map((t) => (t === '~' ? { kind: 'u' } : { kind: 'w', text: t }));
+    //            0     1      2     3     4   5   6     7     8   9  10
+    const t1 = toks('talk about. The first is rigid. No, The first one is');
+    const r1 = claudeLib.slideSplices(t1, [{ from: 4, to: 8, kind: 'retake', reason: '' }]);
+    assert.deepStrictEqual([r1.ok[0].from, r1.ok[0].to, r1.slid[0].k], [2, 6, 2], JSON.stringify(r1));
+    // a pure doubled word is left alone (may be a transcription double); so are chatter and unheard
+    assert.strictEqual(claudeLib.slideSplices(toks('the job job is'), [{ from: 2, to: 2, kind: 'retake', reason: '' }]).slid.length, 0);
+    assert.strictEqual(claudeLib.slideSplices(t1, [{ from: 4, to: 8, kind: 'chatter', reason: '' }]).slid.length, 0);
+    assert.strictEqual(claudeLib.slideSplices(toks('so ~ x ~'), [{ from: 2, to: 3, kind: 'flub', reason: '' }]).slid.length, 0);
+    // never slides over another removal; a slide that touches the one before merges with it
+    const t2 = toks('a b because c because d');
+    const r2 = claudeLib.slideSplices(t2, [{ from: 0, to: 1, kind: 'chatter', reason: '' }, { from: 3, to: 4, kind: 'retake', reason: '' }]);
+    assert.deepStrictEqual(r2.ok.map((r) => [r.from, r.to]), [[0, 3]], JSON.stringify(r2));
+  }
   // too few rows → the starting rates
   assert.deepStrictEqual(est.learnRates(rows.slice(0, 3), { costOf }).solo.fixed, est.START.solo.fixed);
   // transcribe time: the report's read + passes + align over the track minutes (verbatim pass not counted twice)
