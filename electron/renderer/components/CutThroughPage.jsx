@@ -1209,9 +1209,18 @@ function CutThroughPage({ connected }) {
         </>
       );
     } else if (ct.planKind) {
+      // In/Out section: a half-price batch too — the In/Out becomes one video, batched (Jordan 2026-12-08)
+      const markBatch = planForm.useMarks && !narr && api.prepareMarkedBatch;
       actions = (
-        <button type="button" className={btn('plan')} disabled={busy || Boolean(needs.plan)} title={needs.plan || ''}
-          onClick={() => call('plan', () => api.runPlan({ ...planForm, delivery, roles, sliderShows, direction: directionDraft }))}>{ct.planExists ? 'Plan again' : 'Plan'}</button>
+        <>
+          {markBatch && (
+            <button type="button" className="btn small ghost" disabled={busy || Boolean(needs.plan) || !connected}
+              title={!connected ? 'Needs Resolve' : needs.plan || 'Half price, back within 24 h · the In/Out becomes one video'}
+              onClick={() => call('plan', () => api.prepareMarkedBatch({ roles, sliderShows, direction: directionDraft, delivery })).then((res) => { if (res && res.ok !== false) setPlanMode('videos'); })}>Batch</button>
+          )}
+          <button type="button" className={btn('plan')} disabled={busy || Boolean(needs.plan)} title={needs.plan || ''}
+            onClick={() => call('plan', () => api.runPlan({ ...planForm, delivery, roles, sliderShows, direction: directionDraft }))}>{ct.planExists ? 'Plan again' : 'Plan'}</button>
+        </>
       );
     }
     const menu = [

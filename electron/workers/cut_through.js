@@ -2525,6 +2525,18 @@ function createCutThrough(opts) {
     });
   }
 
+  /** Batch a section set by the Resolve In/Out (2026-12-08): the In/Out becomes one marked video
+   *  (as Add from In/Out), carries the section's delivery, and goes into a one-video batch draft. */
+  async function prepareMarkedBatch({ roles, sliderShows: shows, direction: note, delivery } = {}) {
+    await addMarkedVideo();
+    const { from, to } = s.marks;
+    const v = s.videos.videos.find((x) => x.marked && x.from < to && x.to > from);
+    if (!v) throw new Error('No recording inside that In/Out');
+    if (!v.include) updateVideo(v.id, { include: true });
+    if (delivery && delivery !== v.delivery) updateVideo(v.id, { delivery });
+    return prepareBatch({ ids: [v.id], roles, sliderShows: shows, direction: note, delivery });
+  }
+
   function discardBatch() {
     if (!s.videos || !s.videos.batch || s.videos.batch.status !== 'draft') throw new Error('No batch waiting to be sent');
     try { fs.rmSync(files().batchDraft, { force: true }); } catch (_) { /* gone */ }
@@ -2890,6 +2902,7 @@ function createCutThrough(opts) {
     findWithoutMarkers: notWhileQueued(findWithoutMarkers),
     planVideos: notWhileQueued(planVideos),
     prepareBatch: notWhileQueued(prepareBatch),
+    prepareMarkedBatch: notWhileQueued(prepareMarkedBatch),
     discardBatch,
     submitBatch: notWhileQueued(submitBatch),
     refreshBatch,

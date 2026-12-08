@@ -252,6 +252,7 @@ contextBridge.exposeInMainWorld('cutThroughAPI', {
   findWithoutMarkers: () => ipcRenderer.invoke('cut-through:find-without-markers'),
   planVideos: (payload) => ipcRenderer.invoke('cut-through:plan-videos', payload),
   prepareBatch: (payload) => ipcRenderer.invoke('cut-through:batch-prepare', payload),
+  prepareMarkedBatch: (payload) => ipcRenderer.invoke('cut-through:batch-prepare-marked', payload),
   discardBatch: () => ipcRenderer.invoke('cut-through:batch-discard'),
   submitBatch: () => ipcRenderer.invoke('cut-through:batch-submit'),
   refreshBatch: () => ipcRenderer.invoke('cut-through:batch-refresh'),

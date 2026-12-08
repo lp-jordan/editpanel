@@ -3890,6 +3890,7 @@ app.whenReady().then(() => {
   ipcMain.handle('cut-through:find-without-markers', ctCall(() => cutThrough.findWithoutMarkers()));
   ipcMain.handle('cut-through:plan-videos', ctCall((a) => cutThrough.planVideos(a)));
   ipcMain.handle('cut-through:batch-prepare', ctCall((a) => cutThrough.prepareBatch(a)));
+  ipcMain.handle('cut-through:batch-prepare-marked', ctCall((a) => cutThrough.prepareMarkedBatch(a)));
   ipcMain.handle('cut-through:batch-discard', ctCall(() => cutThrough.discardBatch()));
   ipcMain.handle('cut-through:batch-submit', ctCall(() => cutThrough.submitBatch()));
   ipcMain.handle('cut-through:batch-refresh', ctCall(() => cutThrough.refreshBatch()));
