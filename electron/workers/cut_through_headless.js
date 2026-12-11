@@ -1,0 +1,269 @@
+'use strict';
+/**
+ * Cut-through headless (overnight) runs (plan: /Users/lpos/lp-app-ecosystem/docs/cut-through-headless-plan.md).
+ *
+ * A run is a shoot FOLDER (CAM n + AUDIO/<take>), not a multicam: nothing here needs Resolve.
+ * Each run waits until its folder stops changing (ingest finished), then Prep from the folder
+ * (prepare_folder.py: timecode, the mixer's LTC track, skips), Transcribe, Find videos, and Plan every
+ * video — so the morning starts at Build. Build (Resolve open on the run's project) imports the
+ * footage, makes the multicam, builds, and removes the first multicam (cut_through.js runBuild).
+ *
+ * It drives the one-label engine in cut_through.js through `eng`, as the multicam queue does
+ * (cut_through_queue.js), so every step writes the same run files as by hand. A step whose output
+ * is newer than its input is skipped, so Run again resumes. A failed run is marked and the next goes.
+ * Saved in prefs (cutThrough.headless); the classic page and queue are untouched.
+ */
+const fs = require('fs');
+const path = require('path');
+
+const PHASES = ['wait', 'prep', 'transcribe', 'videos', 'plan'];
+const QUIET_MIN = 10;               // the folder must hold still this long before Prep (ingest done)
+const VIDEO_EXTS = new Set(['.mxf', '.mp4', '.mov']);
+const AUDIO_EXTS = new Set(['.wav', '.bwf']);
+const CAM_RE = /CAM\s*0*(\d+)/i;
+
+function mtime(p) {
+  try { return fs.statSync(p).mtimeMs; } catch (_) { return null; }
+}
+
+/** What's in a shoot folder: cameras (CAM n), mixer takes and channels, total size + newest change. */
+function scanFolder(folder) {
+  const out = { folder, cameras: {}, takes: 0, channels: [], bytes: 0, newest: 0, files: 0 };
+  const chans = new Set();
+  const walk = (dir, cam, inAudio, depth) => {
+    if (depth > 8) return;
+    let ents = [];
+    try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
+    let wavHere = false;
+    for (const e of ents) {
+      if (e.name.startsWith('.')) continue;
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) {
+        if (e.name.toLowerCase() === 'cutthrough') continue;
+        const m = CAM_RE.exec(e.name);
+        walk(p, m ? Number(m[1]) : cam, inAudio || /^audio$/i.test(e.name), depth + 1);
+        continue;
+      }
+      const ext = path.extname(e.name).toLowerCase();
+      let st = null;
+      try { st = fs.statSync(p); } catch (_) { continue; }
+      out.bytes += st.size;
+      out.newest = Math.max(out.newest, st.mtimeMs);
+      out.files += 1;
+      if (inAudio && AUDIO_EXTS.has(ext)) {
+        wavHere = true;
+        const m = /^(?:CH)?\s*(\d{1,2})/i.exec(e.name);
+        if (m) chans.add(Number(m[1]));
+      } else if (cam != null && VIDEO_EXTS.has(ext)) {
+        out.cameras[cam] = (out.cameras[cam] || 0) + 1;
+      }
+    }
+    if (wavHere) out.takes += 1;
+  };
+  walk(folder, null, false, 0);
+  out.channels = [...chans].sort((a, b) => a - b);
+  return out;
+}
+
+/**
+ * eng: { snapshot, select, runPrep, runTranscribe, readSlate, findVideos, planVideos, cancel, busy(),
+ *        holdProject(on), useProject(name), restoreProject(), hasRunFolder(project), saveHeadless(label, settings), sanitizeLabel }
+ */
+function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = () => Date.now(),
+  sleep = (ms) => new Promise((r) => setTimeout(r, ms)), quietMin = QUIET_MIN }) {
+  let running = false;
+  let stopping = false;
+  let current = null;               // { label, phase }
+
+  function load() {
+    const h = ((getPrefs() || {}).cutThrough || {}).headless;
+    return h && Array.isArray(h.items) ? h : { items: [] };
+  }
+  let q = load();
+  if (q.items.some((it) => it.status === 'running' || it.status === 'waiting')) {
+    q.items = q.items.map((it) => (['running', 'waiting'].includes(it.status) ? { ...it, status: 'stopped' } : it));
+  }
+
+  function save() {
+    const p = (getPrefs() || {}).cutThrough || {};
+    setPrefs({ cutThrough: { ...p, headless: q } });
+  }
+  function state() { return { ...q, running, current, phases: PHASES }; }
+  function changed() { save(); emit(); }
+  function guardIdle() { if (running) throw new Error('The overnight run is going — stop it first'); }
+
+  /** One run: a folder, its label, the Resolve project it's built into, and Prep/Plan settings. */
+  function add({ folder, label, project, roles = {}, ltcChannel = 7, shiftFrames = 0, delivery = '', direction = '' } = {}) {
+    guardIdle();
+    const dir = String(folder || '').trim();
+    if (!dir || !fs.existsSync(dir)) throw new Error('Pick the shoot folder');
+    if (!project) throw new Error('Open the Resolve project this shoot is built into first');
+    if (!eng.hasRunFolder(project)) throw new Error(`Choose a run folder for ${project} first`);
+    const name = eng.sanitizeLabel(label || path.basename(dir));
+    if (!name) throw new Error('Give the run a label');
+    if (q.items.some((it) => it.label === name && it.project === project)) throw new Error(`${name} is already in the list`);
+    const clean = {};
+    for (const [ch, angle] of Object.entries(roles || {})) {
+      if (/^\d+$/.test(String(ch)) && /^Camera \d+$/.test(String(angle || ''))) clean[String(Number(ch))] = String(angle);
+    }
+    const it = { folder: dir, label: name, project, roles: clean, ltcChannel: Number(ltcChannel) || 7,
+      shiftFrames: Number(shiftFrames) || 0, delivery: String(delivery || ''), direction: String(direction || '').slice(0, 4000),
+      status: 'queued', phase: null, done: {}, error: null, result: null, addedAt: now() };
+    eng.saveHeadless(name, it);
+    q.items.push(it);
+    changed();
+    return state();
+  }
+
+  function remove({ label } = {}) {
+    guardIdle();
+    q.items = q.items.filter((it) => it.label !== label);
+    changed();
+    return state();
+  }
+
+  function fresh(phase, f, it) {
+    const day = mtime(f.day);
+    if (phase === 'wait') return Boolean(day) || Boolean(it.done && it.done.wait);
+    if (phase === 'prep') return Boolean(day);
+    const words = mtime(f.words);
+    if (phase === 'transcribe') return Boolean(day && words && words >= day);
+    const vids = mtime(f.videos);
+    if (phase === 'videos') return Boolean(words && vids && vids >= words);
+    return false;                                     // plan: the engine knows which videos still need it
+  }
+
+  /** Ingest finished = the folder's size and newest change hold still for quietMin minutes. */
+  async function waitQuiet(it) {
+    let last = null;
+    let stillSince = null;
+    for (;;) {
+      if (stopping) throw new Error('stopped');
+      const s = scanFolder(it.folder);
+      const sig = `${s.files}:${s.bytes}:${s.newest}`;
+      if (sig !== last) { last = sig; stillSince = now(); }
+      const quietFor = (now() - stillSince) / 60000;
+      it.result = { ...(it.result || {}), waiting: { files: s.files, gb: Math.round(s.bytes / 1e8) / 10, quietFor: Math.floor(quietFor) } };
+      emit();
+      if (s.files && quietFor >= quietMin) return;
+      await sleep(30 * 1000);
+    }
+  }
+
+  function planned(snap) {
+    const list = (snap.videos && snap.videos.videos) || [];
+    return { videos: list.length, planned: list.filter((v) => v.plan && v.plan.status === 'planned').length,
+      failed: list.filter((v) => v.plan && v.plan.status === 'failed').length };
+  }
+
+  async function runPhase(it, phase) {
+    eng.useProject(it.project);
+    eng.select({ mc: it.folder, label: it.label, source: 'folder' });
+    let snap = eng.snapshot();
+    if (fresh(phase, snap.files, it)) {
+      it.done = { ...it.done, [phase]: true };
+      return;
+    }
+    it.status = 'running';
+    it.phase = phase;
+    current = { label: it.label, phase };
+    changed();
+    if (phase === 'wait') {
+      await waitQuiet(it);
+    } else if (phase === 'prep') {
+      snap = await eng.runPrep({});
+      if (snap.steps.prep.status !== 'done') throw new Error(snap.steps.prep.error || `Prep ${snap.steps.prep.status}`);
+      const mixer = (snap.day && snap.day.mixer) || {};
+      it.result = { ...(it.result || {}), skips: (mixer.takes || []).reduce((n, t) => n + ((t.skips || []).length), 0),
+        noLtc: (mixer.takes || []).filter((t) => t.error).length, audio: snap.day && snap.day.audio_source };
+    } else if (phase === 'transcribe') {
+      snap = await eng.runTranscribe({});
+      if (snap.steps.transcribe.status !== 'done') throw new Error(snap.steps.transcribe.error || `Transcribe ${snap.steps.transcribe.status}`);
+    } else if (phase === 'videos') {
+      snap = snap.slateAngle ? await eng.readSlate({ useClaude: false }) : await eng.findVideos({});
+      const n = ((snap.videos && snap.videos.videos) || []).length;
+      if (!n) throw new Error('No videos found');
+      it.result = { ...(it.result || {}), videos: n };
+    } else {
+      const todo = ((snap.videos && snap.videos.videos) || []).filter((v) => v.include && !(v.plan && v.plan.status === 'planned'));
+      if (todo.length) {
+        snap = await eng.planVideos({ ids: todo.map((v) => v.id), delivery: it.delivery || undefined,
+          direction: it.direction || undefined });
+        if (snap.steps.plan.status === 'failed') throw new Error(snap.steps.plan.error || 'Plan failed');
+      }
+      it.result = { ...(it.result || {}), ...planned(eng.snapshot()) };
+    }
+    it.done = { ...it.done, [phase]: true };
+  }
+
+  let runPromise = null;
+  function run() {
+    guardIdle();
+    if (!q.items.length) throw new Error('Add a shoot folder first');
+    if (eng.busy()) throw new Error(`${eng.busy()} is still running`);
+    running = true;
+    stopping = false;
+    q.error = null;
+    q.endedAt = null;
+    q.items = q.items.map((it) => (it.status === 'ready' ? it : { ...it, status: 'queued', phase: null, error: null }));
+    eng.holdProject(true);
+    changed();
+    runPromise = loop();
+    return state();
+  }
+
+  async function loop() {
+    try {
+      // one run all the way through before the next: the first shoot is ready first
+      for (const it of q.items) {
+        if (stopping) break;
+        if (it.status === 'failed' || it.status === 'ready') continue;
+        for (const phase of PHASES) {
+          if (stopping) break;
+          try {
+            await runPhase(it, phase);
+            it.status = phase === 'plan' ? 'ready' : 'waiting';
+            it.phase = phase;
+          } catch (err) {
+            if (stopping) { it.status = 'stopped'; it.error = null; break; }
+            it.status = 'failed';
+            it.phase = phase;
+            it.error = (err && err.message) || String(err);
+            break;
+          } finally {
+            current = null;
+            changed();
+          }
+        }
+      }
+    } finally {
+      const wasStopped = stopping;
+      running = false;
+      stopping = false;
+      current = null;
+      if (wasStopped) q.items = q.items.map((it) => (['queued', 'waiting', 'running'].includes(it.status) ? { ...it, status: 'stopped' } : it));
+      else q.endedAt = now();
+      eng.restoreProject();
+      eng.holdProject(false);
+      changed();
+      if (!wasStopped && onEnded) {
+        try {
+          onEnded({ total: q.items.length, ready: q.items.filter((it) => it.status === 'ready').length,
+            failed: q.items.filter((it) => it.status === 'failed').length });
+        } catch (_) { /* never stops the run */ }
+      }
+    }
+  }
+
+  function stop() {
+    if (!running) return state();
+    stopping = true;
+    eng.cancel();
+    emit();
+    return state();
+  }
+
+  return { state, add, remove, run, stop, isRunning: () => running, whenIdle: () => runPromise || Promise.resolve() };
+}
+
+module.exports = { createHeadless, scanFolder, PHASES };

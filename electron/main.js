@@ -2829,6 +2829,14 @@ app.whenReady().then(() => {
       n.on('click', () => { if (win) { win.show(); win.focus(); } });
       n.show();
     },
+    // the overnight (headless) runs reached the end: plans ready to Build in the morning
+    onHeadlessEnded: (r) => {
+      if (!Notification.isSupported()) return;
+      const body = `${r.ready} of ${r.total} shoot(s) planned${r.failed ? ` · ${r.failed} failed` : ''}`;
+      const n = new Notification({ title: r.ready ? 'Cut-through overnight: ready to Build' : 'Cut-through overnight stopped', body });
+      n.on('click', () => { if (win) { win.show(); win.focus(); } });
+      n.show();
+    },
     markRenderJobsOwned: (jobs) => markJobsOwned(jobs),
     // LPOS /editing: one Activity line per cut-through step that ends
     onStepFinished: (e) => {
@@ -3851,6 +3859,11 @@ app.whenReady().then(() => {
   ipcMain.handle('cut-through:queue-clear', ctCall(() => cutThrough.queueClear()));
   ipcMain.handle('cut-through:queue-run', ctCall(() => cutThrough.queueRun()));
   ipcMain.handle('cut-through:queue-stop', ctCall(() => cutThrough.queueStop()));
+  ipcMain.handle('cut-through:headless-add', ctCall((a) => cutThrough.headlessAdd(a)));
+  ipcMain.handle('cut-through:headless-remove', ctCall((a) => cutThrough.headlessRemove(a)));
+  ipcMain.handle('cut-through:headless-run', ctCall(() => cutThrough.headlessRun()));
+  ipcMain.handle('cut-through:headless-stop', ctCall(() => cutThrough.headlessStop()));
+  ipcMain.handle('cut-through:scan-folder', ctCall((a) => cutThrough.scanFolder(a)));
   ipcMain.handle('cut-through:settings', ctCall((a) => cutThrough.updateSettings(a)));
   ipcMain.handle('cut-through:check-setup', ctCall(() => cutThrough.checkSetup()));
   ipcMain.handle('cut-through:install-pack', ctCall(() => cutThrough.installPack()));

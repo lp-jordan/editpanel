@@ -595,6 +595,183 @@ function CtQueue({ queue, steps, project, busy, error, onAdd, onRun, onStop, onC
   );
 }
 
+const CT_OVERNIGHT_PHASES = [['wait', 'Ingest'], ['prep', 'Prep'], ['transcribe', 'Transcribe'], ['videos', 'Videos'], ['plan', 'Plan']];
+
+/** One overnight run's state, in words. */
+function ctOvernightState(it, current, stepPct) {
+  if (it.status === 'running' && current && current.label === it.label) {
+    if (current.phase === 'wait') {
+      const w = it.result && it.result.waiting;
+      return w ? `Waiting for ingest · ${w.files} files · still ${w.quietFor} min` : 'Waiting for ingest';
+    }
+    const name = { prep: 'Prepping', transcribe: 'Transcribing', videos: 'Finding videos', plan: 'Planning' }[current.phase] || 'Running';
+    return stepPct != null ? `${name} ${Math.round(stepPct)}%` : name;
+  }
+  if (it.status === 'ready') return 'Ready to build';
+  if (it.status === 'failed') return `Failed at ${(CT_OVERNIGHT_PHASES.find(([k]) => k === it.phase) || [, 'a step'])[1]}`;
+  if (it.status === 'stopped') return 'Stopped';
+  if (it.status === 'waiting') return 'Waiting';
+  return 'Queued';
+}
+
+/** Add a shoot folder to the overnight runs: who is on which mixer channel, the timecode track, Plan's settings. */
+function CtOvernightAdd({ project, onAdd, onClose }) {
+  const api = window.cutThroughAPI;
+  const [folder, setFolder] = React.useState('');
+  const [scan, setScan] = React.useState(null);
+  const [error, setError] = React.useState(null);
+  const [label, setLabel] = React.useState('');
+  const [ltc, setLtc] = React.useState(7);
+  const [roles, setRoles] = React.useState({});
+  const [shift, setShift] = React.useState(0);
+  const [delivery, setDelivery] = React.useState('');
+  const [direction, setDirection] = React.useState('');
+  async function pick() {
+    const r = await window.dialogAPI.pickFolder();
+    if (!r || r.canceled) return;
+    setFolder(r.folderPath);
+    setLabel((r.folderPath.split(/[\\/]/).filter(Boolean).pop() || '').replace(/[^A-Za-z0-9_-]+/g, '_'));
+    const res = await api.scanFolder(r.folderPath);
+    if (!res.ok) { setError(res.error); setScan(null); return; }
+    setError(null);
+    setScan(res.data);
+    if (res.data.channels.length && !res.data.channels.includes(7)) setLtc(res.data.channels[res.data.channels.length - 1]);
+  }
+  const cams = scan ? Object.keys(scan.cameras).map(Number).filter((n) => [1, 2, 3, 4].includes(n)).sort((a, b) => a - b) : [];
+  const chans = scan ? scan.channels.filter((c) => c !== Number(ltc)) : [];
+  return (
+    <div className="export-picker-overlay ct-dialog-overlay" role="dialog" aria-modal="true" aria-label="Add a shoot folder"
+      onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }}>
+      <div className="export-picker-panel ct-dialog">
+        <div className="export-picker-head">
+          <h3>Add shoot folder</h3>
+          <button type="button" className="btn small ghost" onClick={onClose} aria-label="Close">×</button>
+        </div>
+        <div className="ct-overnight-form">
+          <div className="ct-field-row">
+            <button type="button" className="btn small" onClick={pick}>{folder ? 'Change folder' : 'Choose folder'}</button>
+            {folder && <span className="ct-path" title={folder}>{folder}</span>}
+          </div>
+          {error && <div className="notice error">{error}</div>}
+          {scan && (
+            <>
+              <div className="dim">
+                {cams.length ? cams.map((n) => `CAM ${n}`).join(' · ') : 'No CAM folders'}
+                {scan.cameras[6] ? ' · slate' : ''} · {scan.takes} mixer take{scan.takes === 1 ? '' : 's'}
+              </div>
+              <label className="ct-field">Label
+                <input type="text" value={label} onChange={(e) => setLabel(e.target.value)} />
+              </label>
+              {scan.channels.length > 0 && (
+                <>
+                  <label className="ct-field">Timecode track
+                    <select value={ltc} onChange={(e) => setLtc(Number(e.target.value))}>
+                      {scan.channels.map((c) => <option key={c} value={c}>Channel {c}</option>)}
+                    </select>
+                  </label>
+                  {chans.map((c) => (
+                    <label key={c} className="ct-field">Channel {c}
+                      <select value={roles[c] || ''} onChange={(e) => setRoles({ ...roles, [c]: e.target.value })}>
+                        <option value="">Not used</option>
+                        {cams.map((n) => <option key={n} value={`Camera ${n}`}>Camera {n}'s person</option>)}
+                      </select>
+                    </label>
+                  ))}
+                  <label className="ct-field">Mic delay (frames)
+                    <input type="number" value={shift} onChange={(e) => setShift(e.target.value)} />
+                  </label>
+                </>
+              )}
+              <label className="ct-field">Delivery
+                <select value={delivery} onChange={(e) => setDelivery(e.target.value)}>
+                  <option value="">Per video</option>
+                  {CT_DELIVERY.map(([k, t]) => <option key={k} value={k}>{t}</option>)}
+                </select>
+              </label>
+              <label className="ct-field">Direction
+                <textarea rows={3} value={direction} onChange={(e) => setDirection(e.target.value)} />
+              </label>
+            </>
+          )}
+        </div>
+        <div className="export-picker-foot">
+          <span className="dim">{project || 'No Resolve project open'}</span>
+          <button type="button" className="btn small" disabled={!scan || !label || !project}
+            onClick={() => onAdd({ folder, label, project, roles: Object.fromEntries(Object.entries(roles).filter(([, a]) => a)),
+              ltcChannel: ltc, shiftFrames: Number(shift) || 0, delivery, direction })}>Add</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Overnight (headless) runs: wait for ingest → Prep from the folder → Transcribe → Videos → Plan. */
+function CtOvernight({ headless, steps, project, busy, error, onAdd, onRun, onStop, onRemove, onOpen, current: openLabel }) {
+  const items = (headless && headless.items) || [];
+  const running = Boolean(headless && headless.running);
+  const cur = headless && headless.current;
+  const st = cur && ['prep', 'transcribe', 'plan'].includes(cur.phase) ? steps[cur.phase] : null;
+  const p = st && st.status === 'running' ? (st.progress || {}) : null;
+  const pct = p ? (p.overall ?? p.bar ?? null) : null;
+  const ready = items.filter((it) => it.status === 'ready').length;
+  return (
+    <section className="panel ct-panel ct-queue ct-overnight">
+      <div className="ct-queue-head">
+        <h3 className="ct-step-title">Overnight</h3>
+        <span className="ct-step-status">{items.length ? `${ready} of ${items.length} ready to build` : 'Empty'}</span>
+        <div className="ct-step-actions">
+          {!running && <button type="button" className="btn small ghost" disabled={busy} onClick={onAdd}>Add shoot folder</button>}
+          {running
+            ? <button type="button" className="btn small ghost" onClick={onStop}>Stop</button>
+            : items.length > 0 && ready < items.length && <button type="button" className="btn small" disabled={busy} onClick={onRun}>Run</button>}
+        </div>
+      </div>
+      {error && <div className="notice error">{error}</div>}
+      {items.length > 0 && (
+        <ul className="ct-queue-list">
+          {items.map((it) => {
+            const live = running && it.status === 'running';
+            const r = it.result || {};
+            return (
+              <li key={`${it.project}/${it.label}`} className={`ct-queue-row is-${it.status}${openLabel === it.label ? ' is-open' : ''}`}>
+                <div className="ct-queue-name">
+                  <span className="ct-path" title={it.folder}>{it.label}</span>
+                  <span className="dim ct-source-meta">{it.project}</span>
+                </div>
+                <div className="ct-queue-steps" aria-label="Steps">
+                  {CT_OVERNIGHT_PHASES.map(([k, name]) => {
+                    const cls = it.done && it.done[k] ? 'is-done' : (live && cur && cur.phase === k) ? 'is-running' : (it.status === 'failed' && it.phase === k) ? 'is-failed' : '';
+                    return (
+                      <span key={k} className={`ct-queue-step ${cls}`}>
+                        <i>{cls === 'is-running' && pct != null && <b style={{ width: `${Math.round(pct)}%` }} />}</i>
+                        <span>{name}</span>
+                      </span>
+                    );
+                  })}
+                </div>
+                <div className="ct-queue-state">
+                  <span className={it.status === 'ready' ? 'ct-queue-ready' : it.status === 'failed' ? 'ct-queue-failed' : 'dim'}>{ctOvernightState(it, cur, live ? pct : null)}</span>
+                  {it.status === 'ready' && r.videos != null && (
+                    <span className="dim">{r.planned || 0} of {r.videos} planned{r.failed ? ` · ${r.failed} failed` : ''}</span>
+                  )}
+                  {r.skips > 0 && <span className="tag warning">{r.skips} mixer skip{r.skips === 1 ? '' : 's'}</span>}
+                  {r.noLtc > 0 && <span className="tag warning">{r.noLtc} take{r.noLtc === 1 ? '' : 's'} without timecode</span>}
+                  {it.error && <span className="ct-queue-failed">{it.error}</span>}
+                </div>
+                <div className="ct-queue-actions">
+                  {!running && <button type="button" className="btn small ghost" disabled={busy || it.project !== project} title={it.project !== project ? `Open ${it.project} in Resolve` : undefined}
+                    onClick={() => onOpen(it)}>Open</button>}
+                  {!running && <button type="button" className="btn small ghost" aria-label={`Remove ${it.label}`} onClick={() => onRemove(it.label)}>×</button>}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 function CutThroughPage({ connected }) {
   const api = window.cutThroughAPI;
   const [ct, setCt] = React.useState(null);
@@ -622,6 +799,8 @@ function CutThroughPage({ connected }) {
   const [pickerOpen, setPickerOpen] = React.useState(false);
   const [queuePickerOpen, setQueuePickerOpen] = React.useState(false);
   const [queueShown, setQueueShown] = React.useState(false);
+  const [overnightShown, setOvernightShown] = React.useState(false);
+  const [overnightAddOpen, setOvernightAddOpen] = React.useState(false);
   const [offsetDraft, setOffsetDraft] = React.useState('');
   const [firstCodeDraft, setFirstCodeDraft] = React.useState(null);
   const settingsRef = React.useRef(null);
@@ -695,7 +874,8 @@ function CutThroughPage({ connected }) {
   const day = steps.prep.data;
   const runFolder = ct.settings.runFolder;
   const queue = ct.queue || { items: [] };
-  const queueRunning = Boolean(queue.running);
+  const headless = ct.headless || { items: [] };
+  const queueRunning = Boolean(queue.running) || Boolean(headless.running);
   const stepRunning = Boolean(ct.busy) || queueRunning;   // the queue switches labels itself: the page waits
   const needsFolder = Boolean(ct.project) && !runFolder;
   const busy = stepRunning || needsFolder;   // no folder yet: everything waits for it
@@ -1390,7 +1570,20 @@ function CutThroughPage({ connected }) {
         {!queue.items.length && !queueShown && (
           <button type="button" className="btn small ghost ct-queue-open" disabled={!connected} onClick={() => setQueueShown(true)}>Queue</button>
         )}
+        {!headless.items.length && !overnightShown && (
+          <button type="button" className="btn small ghost" onClick={() => setOvernightShown(true)}>Overnight</button>
+        )}
       </div>
+
+      {(headless.items.length > 0 || overnightShown) && (
+        <CtOvernight headless={headless} steps={steps} project={ct.project} busy={Boolean(ct.busy) || Boolean(queue.running)} error={errors.overnight}
+          current={ct.label}
+          onAdd={() => setOvernightAddOpen(true)}
+          onRun={() => call('overnight', () => api.headlessRun())}
+          onStop={() => call('overnight', () => api.headlessStop())}
+          onRemove={(label) => call('overnight', () => api.headlessRemove(label))}
+          onOpen={(it) => call('select', () => api.select({ mc: it.folder, label: it.label, source: 'folder' }))} />
+      )}
 
       {(queue.items.length > 0 || queueShown) && (
         <CtQueue queue={queue} steps={steps} project={ct.project} busy={Boolean(ct.busy) || needsFolder || !connected} error={errors.queue}
@@ -1451,6 +1644,12 @@ function CutThroughPage({ connected }) {
       {renderPlan()}
       {renderBuild()}
       {!narr && renderReview()}
+
+      {overnightAddOpen && (
+        <CtOvernightAdd project={ct.project}
+          onClose={() => setOvernightAddOpen(false)}
+          onAdd={(run) => { setOvernightAddOpen(false); call('overnight', () => api.headlessAdd(run)); }} />
+      )}
 
       {queuePickerOpen && (
         <CtQueuePicker multicams={mcOptions} queued={queue.items.map((it) => it.mc)} loading={ct.multicamsLoading}

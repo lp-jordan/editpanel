@@ -1,0 +1,102 @@
+'use strict';
+/** Offline tests for electron/workers/cut_through_headless.js:  node scripts/test-headless.js */
+const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { createHeadless, scanFolder } = require('../electron/workers/cut_through_headless');
+
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-headless-'));
+const shoot = path.join(TMP, 'Session');
+for (const [rel, bytes] of [['CAM 1/A001.MXF', 10], ['CAM 2/B001.MP4', 10], ['CAM 6/S001.MP4', 5],
+  ['AUDIO/CQ-MT001/01MIC1.WAV', 4], ['AUDIO/CQ-MT001/07MIC7.WAV', 4], ['AUDIO/CQ-MT002/01MIC1.WAV', 4], ['notes.txt', 1]]) {
+  fs.mkdirSync(path.dirname(path.join(shoot, rel)), { recursive: true });
+  fs.writeFileSync(path.join(shoot, rel), Buffer.alloc(bytes));
+}
+
+(async () => {
+  // ── the folder scan ──
+  const sc = scanFolder(shoot);
+  assert.deepStrictEqual(sc.cameras, { 1: 1, 2: 1, 6: 1 });
+  assert.strictEqual(sc.takes, 2);
+  assert.deepStrictEqual(sc.channels, [1, 7]);
+  assert.strictEqual(sc.files, 7);
+  console.log('✓ scan: cameras by CAM folder, mixer takes and channels');
+
+  // ── a run through every phase, with a stand-in engine ──
+  let prefs = { cutThrough: { runFolders: { ProjA: TMP } } };
+  const runDir = path.join(TMP, 'run');
+  fs.mkdirSync(runDir, { recursive: true });
+  const f = { day: path.join(runDir, 'day.json'), words: path.join(runDir, 'words.json'), videos: path.join(runDir, 'videos.json') };
+  const calls = [];
+  let videos = [{ id: 'a', include: true, plan: { status: 'planned' } }, { id: 'b', include: true }, { id: 'c', include: false }];
+  const touch = (p) => { fs.writeFileSync(p, '{}'); const t = new Date(Date.now() + calls.length * 1000); fs.utimesSync(p, t, t); };
+  let project = 'ProjA';
+  let restored = false;
+  const snap = (extra = {}) => ({ files: f, steps: { prep: { status: 'done' }, transcribe: { status: 'done' }, plan: { status: 'done' } },
+    videos: { videos }, slateAngle: null, day: { audio_source: 'wav', mixer: { takes: [{ skips: [{}, {}] }, { error: 'no readable timecode', skips: [] }] } }, ...extra });
+  const eng = {
+    sanitizeLabel: (l) => String(l).replace(/[^A-Za-z0-9_-]/g, '_'),
+    hasRunFolder: (p) => Boolean(prefs.cutThrough.runFolders[p]),
+    saveHeadless: (label, it) => calls.push(['save', label, it.roles]),
+    busy: () => null,
+    holdProject: (on) => calls.push(['hold', on]),
+    useProject: (p) => { project = p; },
+    restoreProject: () => { restored = true; },
+    select: (a) => calls.push(['select', a.source, a.mc === shoot]),
+    snapshot: () => snap(),
+    runPrep: async () => { calls.push(['prep']); touch(f.day); return snap(); },
+    runTranscribe: async () => { calls.push(['transcribe']); touch(f.words); return snap(); },
+    readSlate: async () => { throw new Error('no slate angle: not called'); },
+    findVideos: async () => { calls.push(['videos']); touch(f.videos); return snap(); },
+    planVideos: async (a) => { calls.push(['plan', a.ids, a.delivery, a.direction]); videos = videos.map((v) => (a.ids.includes(v.id) ? { ...v, plan: { status: 'planned' } } : v)); return snap(); },
+    cancel: () => calls.push(['cancel'])
+  };
+  let clock = 0;
+  const sizes = [1, 2, 2, 2];   // the folder grows once, then holds still
+  let sleeps = 0;
+  const h = createHeadless({ eng, getPrefs: () => prefs, setPrefs: (p) => { prefs = { ...prefs, ...p }; }, emit: () => {},
+    now: () => clock, quietMin: 10,
+    sleep: async () => { sleeps += 1; clock += 6 * 60 * 1000; if (sleeps === 1) fs.writeFileSync(path.join(shoot, 'CAM 1', 'A002.MXF'), Buffer.alloc(sizes[1])); } });
+
+  assert.throws(() => h.add({ folder: shoot, project: 'ProjB' }), /run folder for ProjB/);
+  assert.throws(() => h.add({ folder: path.join(TMP, 'nope'), project: 'ProjA' }), /shoot folder/);
+  h.add({ folder: shoot, project: 'ProjA', roles: { 1: 'Camera 2', 2: 'Bad', x: 'Camera 1' }, delivery: 'free', direction: 'Keep the jokes' });
+  assert.deepStrictEqual(prefs.cutThrough.headless.items[0].roles, { 1: 'Camera 2' });
+  assert.throws(() => h.add({ folder: shoot, project: 'ProjA' }), /already in the list/);
+  h.run();
+  await h.whenIdle();
+  const it = prefs.cutThrough.headless.items[0];
+  assert.strictEqual(it.status, 'ready', it.error);
+  assert.ok(sleeps >= 3, `waited for ingest to settle (${sleeps} checks)`);
+  assert.deepStrictEqual(calls.filter((c) => ['prep', 'transcribe', 'videos', 'plan'].includes(c[0])).map((c) => c[0]), ['prep', 'transcribe', 'videos', 'plan']);
+  assert.deepStrictEqual(calls.find((c) => c[0] === 'plan'), ['plan', ['b'], 'free', 'Keep the jokes']);   // only the unplanned, ticked one
+  assert.ok(calls.every((c) => c[0] !== 'select' || (c[1] === 'folder' && c[2])));
+  assert.deepStrictEqual(it.result.skips, 2);
+  assert.deepStrictEqual(it.result.noLtc, 1);
+  assert.strictEqual(it.result.planned, 2);
+  assert.ok(restored, 'project handed back');
+  assert.deepStrictEqual(calls.filter((c) => c[0] === 'hold').map((c) => c[1]), [true, false]);
+  console.log('✓ run: waits for ingest, Prep → Transcribe → Videos → Plan (unplanned only), project handed back');
+
+  // ── run again: everything is fresh, nothing reruns; a failure marks the run and stops it ──
+  calls.length = 0;
+  h.run();
+  await h.whenIdle();
+  assert.strictEqual(prefs.cutThrough.headless.items[0].status, 'ready');
+  assert.ok(!calls.some((c) => ['prep', 'transcribe', 'videos', 'plan'].includes(c[0])), JSON.stringify(calls));
+  fs.rmSync(f.day);
+  eng.runPrep = async () => snap({ steps: { prep: { status: 'failed', error: 'No timecoded camera clips' } } });
+  prefs.cutThrough.headless.items[0].status = 'queued';
+  const h2 = createHeadless({ eng, getPrefs: () => prefs, setPrefs: (p) => { prefs = { ...prefs, ...p }; }, emit: () => {}, now: () => clock, sleep: async () => {} });
+  h2.run();
+  await h2.whenIdle();
+  const it2 = prefs.cutThrough.headless.items[0];
+  assert.strictEqual(it2.status, 'failed');
+  assert.strictEqual(it2.phase, 'prep');
+  assert.strictEqual(it2.error, 'No timecoded camera clips');
+  console.log('✓ rerun: finished steps skipped; a failed Prep marks the run failed');
+
+  fs.rmSync(TMP, { recursive: true, force: true });
+  console.log('all passed');
+})().catch((err) => { console.error(err); process.exit(1); });

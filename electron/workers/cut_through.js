@@ -44,6 +44,7 @@ const videosLib = require('./cut_through_videos');
 const narrationLib = require('./cut_through_narration');
 const slateLib = require('./cut_through_slate');
 const { createQueue } = require('./cut_through_queue');
+const { createHeadless, scanFolder } = require('./cut_through_headless');
 const { checkTimeline, planTimeline, TAG: CHECK_TAG } = require('./cut_through_check');
 const compare = require('./cut_through_compare');
 const scorer = require('./cut_through_score');
@@ -237,6 +238,7 @@ function createCutThrough(opts) {
     desktopDir = path.join(os.homedir(), 'Desktop'),  // where runs before 1.2.94 left their files
     filesDir = path.join(os.homedir(), 'Documents', 'Cut-through'),  // default home of run files
     onQueueEnded = null,           // ({ project, total, ready, failed }) => void: the multicam queue reached the end
+    onHeadlessEnded = null,        // ({ total, ready, failed }) => void: the overnight runs reached the end
     onBatchEnded = null,           // ({ label, videos, minutes, counts, … }) => void: a queued batch has ended; also turns on the queue watch
     onStepFinished = null          // ({ step, status, label, multicam, project, error, videos }) => void: a step ended (LPOS /editing)
   } = opts;
@@ -244,7 +246,7 @@ function createCutThrough(opts) {
   const s = {
     multicams: [],
     audioTimelines: [],             // timelines with sound and no picture (narration / audiobook)
-    source: 'multicam',             // what s.mc names: 'multicam' or 'timeline' (an audio timeline)
+    source: 'multicam',             // what s.mc names: 'multicam', 'timeline' (an audio timeline) or 'folder' (headless: a shoot folder's path)
     manuscript: null,               // narration: { file, chapters, words } of the loaded manuscript
     multicamsError: null,
     multicamsLoading: false,
@@ -267,6 +269,8 @@ function createCutThrough(opts) {
   };
   let child = null;                 // transcribe / plan child process
   let queue = null;                 // the multicam queue (cut_through_queue.js), made below
+  let headless = null;              // the overnight runs (cut_through_headless.js), made below
+  let projectBeforeHeadless;        // the page's project before an overnight run borrowed it
   let canceled = false;
   let claudeAbort = null;           // the Claude call in flight (Plan, Ask Claude): Cancel aborts it
   /** A fresh abort signal for the next Claude call. */
@@ -808,6 +812,7 @@ function createCutThrough(opts) {
       slateAngle: slateAngle(), slateBox: slateBox(), slateInfo: slateInfo(), estimate: costEstimate(),
       videosReady: videosToBuild().length,
       queue: queue ? queue.state() : null,
+      headless: headless ? headless.state() : null,
       // Cancel can stop it: a child process (Transcribe, the placer, ffmpeg) or the slate read; not a Claude call or a Resolve step
       cancelable: Boolean(child) || Boolean(s.slateRead) || Boolean(claudeAbort) || s.busy === 'score' };
   }
@@ -1085,7 +1090,7 @@ function createCutThrough(opts) {
     // timeline must never fall back to the multicam Prep (BenWebinarNov2026, 2026-11-12)
     const kind = source || (mc && mc === s.mc ? s.source : 'multicam');
     s.mc = mc || null;
-    s.source = kind === 'timeline' ? 'timeline' : 'multicam';
+    s.source = kind === 'timeline' || kind === 'folder' ? kind : 'multicam';
     s.marks = null;
     s.label = sanitizeLabel(label || '');
     adoptLegacyFiles(s.label);
@@ -1239,6 +1244,7 @@ function createCutThrough(opts) {
   /** audioAngle: use that angle's camera audio instead of the mic WAVs ('' = WAVs, or Camera 1 when there are none). */
   async function runPrep({ audioAngle } = {}) {
     if (!s.mc) throw new Error('Pick a multicam first');
+    if (s.source === 'folder') return runFolderPrep();
     const started = Date.now();
     const before = stampOf(files().day);            // the file's own clock (the NAS's), not this machine's
     const onlyTimeline = (s.audioTimelines || []).some((t) => t.name === s.mc) && !(s.multicams || []).some((m) => m.name === s.mc);
@@ -1252,6 +1258,59 @@ function createCutThrough(opts) {
     const day = readJson(f.day);
     finish('prep', { error, report: out.lines, reportFile: f.prepReport, data: day && !error ? prepData(day) : null });
     return snapshot();
+  }
+
+  /** Headless (overnight) settings for a label: the shoot folder's mixer roles, LTC channel, shift. */
+  function headlessSettings(label = s.label) {
+    const p = (getPrefs() || {}).cutThrough || {};
+    return ((p.headlessRuns || {})[label]) || {};
+  }
+  function saveHeadless(label, it) {
+    const p = (getPrefs() || {}).cutThrough || {};
+    const keep = { folder: it.folder, project: it.project, roles: it.roles || {}, ltcChannel: it.ltcChannel || 7, shiftFrames: it.shiftFrames || 0 };
+    setPrefs({ cutThrough: { ...p, headlessRuns: { ...(p.headlessRuns || {}), [label]: keep } } });
+  }
+
+  /** Prep from a shoot folder (headless): prepare_folder.py with the pack's Python, no Resolve. */
+  async function runFolderPrep() {
+    const hs = headlessSettings();
+    const st = begin('prep');
+    return inStep('prep', st, async () => {
+      const started = Date.now();
+      const f = files();
+      const before = stampOf(f.day);
+      const { pipelineDir, wxPython } = settings();
+      const roles = Object.entries(hs.roles || {}).map(([ch, a]) => `${ch}=${a}`).join(';');
+      const args = [path.join(pipelineDir, 'prepare_folder.py'), `FOLDER=${s.mc}`, `LABEL=${s.label}`, `OUT_DIR=${runDir()}`,
+        `MC=${s.label}`, `ROLES=${roles}`, `LTC_CHANNEL=${hs.ltcChannel || 7}`, `AUDIO_SHIFT_FRAMES=${hs.shiftFrames || 0}`,
+        `PROJECT=${s.project || ''}`, ...(ffmpegPath ? [`FFMPEG=${ffmpegPath}`] : [])];
+      st.progress = { phase: 'Reading the shoot folder', phaseAt: Date.now(), bar: null };
+      const res = await runChild('prep', wxPython, args, {
+        onLine: (line) => {
+          const m = /^▸ (.*)/.exec(line);
+          if (!m) return false;
+          st.progress = { phase: m[1], phaseAt: Date.now(), bar: null };
+          return true;
+        }
+      });
+      let error = res.error || (res.code !== 0 ? exitError('prep', 'prepare_folder.py', res.code) : null);
+      if (!error && !wroteSince(f.day, before, started)) error = `day_${s.label}.json was not written`;
+      const day = readJson(f.day);
+      finish('prep', { error, report: st.log.slice(), reportFile: f.prepReport, data: day && !error ? prepData(day) : null });
+      return snapshot();
+    });
+  }
+
+  /** A Resolve-worker script inside the step that's already running (Build's morning steps). */
+  async function workerStep(step, script, stepSettings) {
+    const st = s.steps[step];
+    try {
+      const res = await sendWorkerRequest({ cmd: 'ct_run_step', pipeline_dir: settings().pipelineDir, script, settings: stepSettings, trace_id: st.traceId }, 'resolve');
+      const data = res?.data || {};
+      return { lines: data.lines || [], error: data.error || null };
+    } catch (err) {
+      return { lines: [], error: errMsg(err) };
+    }
   }
 
   async function runBuild({ seqBin } = {}) {
@@ -1271,7 +1330,21 @@ function createCutThrough(opts) {
     const which = vids.length
       ? { PLAN_FILES: vids.map((v) => [videoFiles(v.id).plan, v.name]) }
       : { PLAN_FILE: files().plan };
-    const out = await runStep('build', 'build_rough_cut.py', { LABEL: s.label, OUT_DIR: runDir(), ...which, ...(bin ? { SEQ_BIN: bin } : {}) });
+    const buildSettings = { LABEL: s.label, OUT_DIR: runDir(), ...which, ...(bin ? { SEQ_BIN: bin } : {}) };
+    let pre = null;
+    let out;
+    if (s.source === 'folder') {
+      // headless morning: the footage into the project, the multicam made and checked against the plans
+      pre = await runStep('build', 'headless_media.py', { LABEL: s.label, OUT_DIR: runDir(), FOOTAGE_BIN: settings().footageBin || 'FOOTAGE' });
+      if (pre.error) {
+        finish('build', { error: pre.error, report: pre.lines, reportFile: path.join(files().dir, `headless_media_${s.label}.txt`) });
+        return snapshot();
+      }
+      out = await workerStep('build', 'build_rough_cut.py', buildSettings);
+      out = { ...out, lines: [...pre.lines, '', ...out.lines] };
+    } else {
+      out = await runStep('build', 'build_rough_cut.py', buildSettings);
+    }
     let report = out.lines;
     let reportFile = files().buildReport;
     // round 2 (Jordan 2026-12-02): listen to what was built, fix the safe things, rebuild, remove the first build
@@ -1287,6 +1360,11 @@ function createCutThrough(opts) {
         report = [...out.lines, '', ...r2.report];
         if (r2.reportFile) reportFile = r2.reportFile;
       }
+    }
+    if (s.source === 'folder' && !out.error && !canceled) {
+      // one multicam left: the first one goes once Build's copy (and round 2) are done with it
+      const del = await workerStep('build', 'delete_original_mc.py', { LABEL: s.label, OUT_DIR: runDir() });
+      report = [...report, '', ...(del.lines.length ? del.lines : [`First multicam not removed: ${del.error || 'no report'}`])];
     }
     saveLog('build');                                  // the whole Build log (round 2 included) on the NAS
     finish('build', { error: out.error, report, reportFile });
@@ -2768,6 +2846,31 @@ function createCutThrough(opts) {
     getPrefs, setPrefs, emit, onEnded: onQueueEnded
   });
 
+  headless = createHeadless({
+    eng: {
+      snapshot, select, runPrep, runTranscribe, readSlate, findVideos, planVideos, cancel,
+      busy: () => s.busy,
+      holdProject: (on) => { projectHeld = Boolean(on); if (!on) applyPendingProject(); },
+      // a run belongs to the Resolve project it's built into; its files go in that project's run folder
+      useProject: (name) => {
+        if (projectBeforeHeadless === undefined) projectBeforeHeadless = s.project;
+        if (name && s.project !== name) { s.project = name; show(null, ''); }
+      },
+      // back to the project Resolve has open (or the page had) when the run ends
+      restoreProject: () => {
+        if (!pendingProject && projectBeforeHeadless && projectBeforeHeadless !== s.project) pendingProject = projectBeforeHeadless;
+        projectBeforeHeadless = undefined;
+      },
+      hasRunFolder: (name) => {
+        const p = (getPrefs() || {}).cutThrough || {};
+        const dir = (p.runFolders || {})[name];
+        return Boolean(dir && fs.existsSync(dir));
+      },
+      saveHeadless, sanitizeLabel
+    },
+    getPrefs, setPrefs, emit, onEnded: onHeadlessEnded
+  });
+
   // batches that ended while EditPanel was closed are announced shortly after it opens
   watchQueue();
   if (watchTimer) {
@@ -2779,6 +2882,7 @@ function createCutThrough(opts) {
   function notWhileQueued(fn) {
     return (...args) => {
       if (queue && queue.isRunning()) throw new Error('The queue is running — stop it first');
+      if (headless && headless.isRunning()) throw new Error('The overnight run is going — stop it first');
       return fn(...args);
     };
   }
@@ -2789,7 +2893,7 @@ function createCutThrough(opts) {
    *  queue worth showing (empty, or finished more than 12 hours ago with nothing left to look at). */
   /** Something is driving Resolve: a step or the queue. The /editing project read waits. */
   function isBusy() {
-    return Boolean(s.busy) || Boolean(queue && queue.state() && queue.state().running);
+    return Boolean(s.busy) || Boolean(queue && queue.state() && queue.state().running) || Boolean(headless && headless.isRunning());
   }
 
   /** /editing Cut ring: multicams in this Resolve project whose run got through Check
@@ -2875,6 +2979,12 @@ function createCutThrough(opts) {
     queueRun: () => { queue.run(); return snapshot(); },
     queueStop: () => { queue.stop(); return snapshot(); },
     queueWhenIdle: () => queue.whenIdle(),
+    headlessAdd: (a) => { headless.add(a); return snapshot(); },
+    headlessRemove: (a) => { headless.remove(a); return snapshot(); },
+    headlessRun: () => { headless.run(); return snapshot(); },
+    headlessStop: () => { headless.stop(); return snapshot(); },
+    headlessWhenIdle: () => headless.whenIdle(),
+    scanFolder: ({ folder } = {}) => scanFolder(String(folder || '')),
     listMulticams,
     select: notWhileQueued(select),
     onProject,
