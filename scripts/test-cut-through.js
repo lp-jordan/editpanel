@@ -751,6 +751,35 @@ print(json.dumps({"refs": {k: sorted(v) for k, v in refs.items()}, "folded": sor
   // the same file is also Angle 2's picture (a punch-in cut from the 4K wide — Elevate, 2026-11-06):
   // the audio still folds into ITS angle's picture clip
   assert.deepStrictEqual(sep, { refs: { r4: ['r2', 'r6'] }, folded: ['r4'], inside: true, r4_left: false, wavs: 0 });
+  // Camera 3's audio moved onto A1 but still linked to its picture: exports under Camera 3, Camera 1
+  // has no sound → Build stops with "unlink" (2026-12-11); the normal layout passes
+  const linked = JSON.parse(execFileSync(PY, ['-c', String.raw`
+import json, sys, io, contextlib
+sys.path.insert(0, sys.argv[1])
+with contextlib.redirect_stdout(io.StringIO()):
+    import write_timeline_xml as m
+def res(cam1_audio):
+    a1 = '<audio lane="-1" offset="0/1s" duration="10/1s" start="0/1s" ref="r1"/>' if cam1_audio else ''
+    return f'''<resources><media name="mc" id="r5"><multicam tcStart="0/1s">
+<mc-angle name="Camera 1" angleID="a1"><clip offset="0/1s" duration="10/1s" start="0/1s"><video offset="0/1s" duration="10/1s" start="0/1s" ref="r1">{a1}</video></clip></mc-angle>
+<mc-angle name="Camera 3" angleID="a3"><asset-clip offset="0/1s" duration="10/1s" start="0/1s" ref="r3"/></mc-angle>
+<mc-angle name="Camera 2" angleID="a2"><asset-clip offset="0/1s" duration="10/1s" start="0/1s" ref="r2" srcEnable="video"/>
+<asset-clip offset="0/1s" duration="10/1s" start="0/1s" ref="r9"/></mc-angle></multicam></media>
+<asset hasVideo="1" hasAudio="1" id="r1"><media-rep src="file://localhost/N:/c1.mp4" kind="original-media"/></asset>
+<asset hasVideo="1" hasAudio="1" id="r2"><media-rep src="file://localhost/N:/c2.mp4" kind="original-media"/></asset>
+<asset hasVideo="1" hasAudio="1" id="r3"><media-rep src="file://localhost/N:/c3.mp4" kind="original-media"/></asset>
+<asset hasAudio="1" id="r9"><media-rep src="file://localhost/N:/01MIC1.WAV" kind="original-media"/></asset></resources>'''
+out = {"sound": m.angles_with_camera_sound(res(False))}
+try:
+    m.check_audio_angle_linked(res(False), "Camera 1"); out["err"] = None
+except SystemExit as e:
+    out["err"] = str(e)
+m.check_audio_angle_linked(res(True), "Camera 1")
+m.check_audio_angle_linked(res(False), "Camera 3")
+print(json.dumps(out))
+`, PIPELINE], { encoding: 'utf8' }));
+  assert.deepStrictEqual(linked.sound, { 'Camera 1': false, 'Camera 3': true, 'Camera 2': false }, 'a mic WAV and a picture-only clip are not camera sound');
+  assert.ok(/^Camera 1 has no audio of its own.*\(Camera 3 does\).*Unlink audio and video/.test(linked.err || ''), linked.err);
   // the timeline writer: review markers land on record frames (inside a removal → the splice), a
   // quieter backchannel gets adjust-volume; the split step places markers + crossfades the duck
   const wt = path.join(TMP, 'writer');

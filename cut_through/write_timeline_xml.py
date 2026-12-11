@@ -93,6 +93,40 @@ def atem_out(media_xml: str, atem_angle: str = "Camera 1"):
     return ET.tostring(root, encoding="unicode"), runs
 
 
+AUDIO_FILE_EXTS = {".wav", ".aif", ".aiff", ".mp3", ".m4a", ".flac", ".bwf"}
+
+
+def angles_with_camera_sound(resources: str) -> dict:
+    """Angle name → whether any of its clips plays a camera/ATEM file's own sound (mic WAVs don't
+    count). Same rule as Prep: an <audio> piece, or an asset-clip that keeps its sound."""
+    snd = {}
+    for m in re.finditer(r"<asset ([^>]*)>\s*<media-rep [^>]*src=\"([^\"]+)\"", resources):
+        a = dict(re.findall(r'(\w+)="([^"]*)"', m.group(1)))
+        if a.get("hasAudio") == "1" and os.path.splitext(unquote(m.group(2)))[1].lower() not in AUDIO_FILE_EXTS:
+            snd[a.get("id")] = True
+    out = {}
+    for block in re.findall(r"<media [^>]*>\s*<multicam .*?</media>", resources, re.S):
+        for ang in ET.fromstring(block).iter("mc-angle"):
+            out[ang.get("name")] = out.get(ang.get("name"), False) or any(
+                el.get("ref") in snd and (el.tag == "audio" or
+                                          (el.tag == "asset-clip" and el.get("srcEnable", "all") in ("all", "audio")))
+                for el in ang.iter())
+    return out
+
+
+def check_audio_angle_linked(resources: str, audio_angle: str) -> None:
+    """Another camera's audio moved onto the audio angle's track but still LINKED to its picture
+    exports inside that camera's angle, so the copy puts it back on that camera's track and the
+    audio angle comes out silent (Jordan, 2026-12-11: Camera 3's audio on A1, linked to V3).
+    Stop with what to do instead of building a cut with the wrong sound."""
+    sound = angles_with_camera_sound(resources)
+    others = sorted((a for a, s in sound.items() if s and a != audio_angle), key=cam_no)
+    if audio_angle in sound and not sound[audio_angle] and others:
+        raise SystemExit(f"{audio_angle} has no audio of its own in the multicam ({', '.join(others)} {'does' if len(others) == 1 else 'do'}). "
+                         f"Audio linked to another camera's picture goes back to that camera in the copy. "
+                         f"Unlink audio and video in the multicam, then Build again.")
+
+
 LAST_ATEM = None                       # the angle whose multicam audio is on A1 in the last build (for the import)
 LAST_MIC_CLIPS = {}                    # mic WAV file name → how many clips of it the last build wrote (the import checks them all arrive)
 LAST_MIC_UNCOVERED = 0                 # mic frames in the last build that no WAV take covers (left as gaps)
@@ -361,6 +395,8 @@ def main(argv=None) -> list:
     if cam_audio and atem_angle not in angle_names:
         raise SystemExit(f"the plan's audio is {atem_angle!r}'s camera audio, but the multicam's angles are "
                          f"{angle_names} — the cut would be silent (rerun Prep, then Plan)")
+    if atem_angle in angle_names:
+        check_audio_angle_linked(resources, atem_angle)
     for block in re.findall(r"<media [^>]*>\s*<multicam .*?</media>", resources, re.S):
         fixed, runs = atem_out(block, atem_angle=atem_angle)
         resources = resources.replace(block, fixed)
