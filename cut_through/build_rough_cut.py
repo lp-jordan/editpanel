@@ -60,6 +60,7 @@ _safe, walk, secs, frame_duration, export_multicam = _c._safe, _c.walk, _c.secs,
 PLAN_FILE = globals().get("PLAN_FILE") or os.path.join(PIPELINE, "plans", f"{LABEL}_plan.json")
 # one plan per video (EditPanel's Videos list): [[plan file, timeline name], ...], all of one multicam
 PLAN_FILES = [list(x) for x in (globals().get("PLAN_FILES") or [])]
+DAY_FILE = globals().get("DAY_FILE")                  # headless: the folder Prep's day file (default: the run folder's)
 if PLAN_FILES:
     PLAN_FILE = PLAN_FILES[0][0]
 OUT_DIR = globals().get("OUT_DIR") or os.path.expanduser("~/Desktop")   # EditPanel: the run folder
@@ -190,13 +191,22 @@ def main() -> None:
     # 1b. which mic WAV Jordan placed under which angle (the cut uses them as plain clips;
     # their timecode is never changed — stamping it knocked them offline in the original)
     wavs = wav_timecodes(xml, name)
+    day_mics = None
+    if not wavs:
+        # headless (prepare_folder.py): the mixer files were never put in the multicam; the day file says
+        # where every piece goes (DAY_FILE, else the run folder's day_<LABEL>.json when Prep read a folder)
+        day_path = DAY_FILE or os.path.join(OUT_DIR, f"day_{LABEL}.json")
+        day = json.load(open(day_path, encoding="utf-8")) if os.path.isfile(day_path) else {}
+        if day.get("source") == "folder" and day.get("audio_source") == "wav":
+            day_mics = [m for m in day.get("mics") or [] if not m.get("camera")]
+            wavs = {m["name"]: (0, m["angle"], m["path"], 1) for m in day_mics}
     if not wavs and any((pl.get("audio") or {}).get("source") == "wav" for pl in plans):
         # the plans were cut from mic WAVs but this multicam has none: it's the copy an earlier
         # cut-through left (its angles carry no WAVs) — cutting from it would use camera audio
         raise RuntimeError(f"{name!r} has no separate audio files but the plans use them — it's probably the copy from an "
                            f"earlier cut-through. Delete it, move {name}_original out of 'MC ORIGINAL' and rename it "
                            f"{name!r}, then build again")
-    say("1b. Audio files in the multicam: " + (", ".join(f"{n} under {a}" + (f" ({k} takes)" if k > 1 else "")
+    say(("1b. Audio files from the day file (headless): " if day_mics else "1b. Audio files in the multicam: ") + (", ".join(f"{n} under {a}" + (f" ({k} takes)" if k > 1 else "")
                                                      for n, (_, a, _, k) in sorted(wavs.items()))
                                            or "none (the audio is in the camera files)"))
 
@@ -206,6 +216,7 @@ def main() -> None:
     spec = importlib.util.spec_from_file_location("write_timeline_xml", os.path.join(PIPELINE, "write_timeline_xml.py"))
     mk = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mk)
+    mk.DAY_MICS = day_mics
     out = os.path.join(OUT_DIR, f"{LABEL}_joined.fcpxml")
     plan_args = [f"{p}:{n}" for p, n in videos]
     args = [src, out, *(f"{k}={v}" for k, v in MICS.items()), f"joined={joined}", *plan_args]
@@ -255,5 +266,5 @@ finally:
             fh.write("\n".join(_lines) + "\n")
     except Exception as exc:
         print(f"(Couldn't save report: {exc})")
-    for _k in ("LABEL", "MICS", "SEQ_BIN", "RAW", "ARCHIVE", "OUT_DIR", "PLAN_FILE", "PLAN_FILES"):   # the console keeps run-line settings between runs
+    for _k in ("LABEL", "MICS", "SEQ_BIN", "RAW", "ARCHIVE", "OUT_DIR", "PLAN_FILE", "PLAN_FILES", "DAY_FILE"):   # the console keeps run-line settings between runs
         globals().pop(_k, None)

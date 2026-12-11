@@ -97,6 +97,9 @@ LAST_ATEM = None                       # the angle whose multicam audio is on A1
 LAST_MIC_CLIPS = {}                    # mic WAV file name → how many clips of it the last build wrote (the import checks them all arrive)
 LAST_MIC_UNCOVERED = 0                 # mic frames in the last build that no WAV take covers (left as gaps)
 LAST_MIC_PIECES = []                   # mic WAV pieces for the import to append (also written to <out>_mics.json)
+# headless (prepare_folder.py): the mixer's mic pieces from the day file, for a multicam the morning
+# Build made from the cameras alone (no WAVs inside it). Build sets it; [] / None = read the multicam.
+DAY_MICS = None
 
 
 VIDEO_EXTS = {".mp4", ".mov", ".mxf", ".m4v", ".avi", ".mts", ".m2ts", ".braw", ".crm", ".r3d", ".mkv"}
@@ -336,6 +339,20 @@ def main(argv=None) -> list:
         if a.get("id") in take_refs:
             wav_assets[a["id"]] = (unquote(m.group(2)).replace("file://localhost/", "").replace("file://", ""),
                                    secs(a.get("start", "0s")))
+    if not angle_wavs and DAY_MICS:
+        # headless: each mic piece is a "take" at its place in the multicam (o) and in its file (in-point);
+        # a mixer file cut at a skip is several pieces of one file. Snapped to the sample (48 kHz).
+        def q(v):
+            return Fraction(round(float(v) * 48000), 48000)
+        for i, m in enumerate(DAY_MICS):
+            ref = f"ctday{i}"
+            o = q(m["from_sec"])
+            angle_wavs.setdefault(m["angle"], []).append((ref, m["name"], o, o - q(m["file_zero_sec"]),
+                                                          q(m["to_sec"]) - o))
+            wav_assets[ref] = (m["path"], Fraction(0))
+        for takes in angle_wavs.values():
+            takes.sort(key=lambda w: w[2])
+        print(f"  mic pieces from the day file (headless): {len(DAY_MICS)} under {sorted(angle_wavs)}")
     # which angle's own audio goes on A1: the ATEM mix on Camera 1, or — on a day with no mic WAVs —
     # the angle Prep picked as the audio (plan audio.angle; angles may be named "Angle 1", not "Camera 1")
     angle_names = re.findall(r'<mc-angle [^>]*name="([^"]+)"', resources)

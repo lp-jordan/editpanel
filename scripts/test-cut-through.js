@@ -372,7 +372,7 @@ print(f"{len(words)} words")
 
 fs.writeFileSync(path.join(TMP, 'fake_resolve.py'), FAKE_RESOLVE);
 fs.writeFileSync(path.join(FAKE_PIPELINE, 'transcribe.py'), FAKE_TRANSCRIBE);
-for (const f of ['common.py', 'prepare_multicam.py', 'place_cuts.py']) fs.copyFileSync(path.join(PIPELINE, f), path.join(FAKE_PIPELINE, f));
+for (const f of ['common.py', 'prepare_multicam.py', 'place_cuts.py', 'mic_gate.py']) fs.copyFileSync(path.join(PIPELINE, f), path.join(FAKE_PIPELINE, f));
 fs.mkdirSync(path.join(FAKE_PIPELINE, 'editor_briefs'));
 for (const f of ['solo.md', 'conversation.md']) fs.copyFileSync(path.join(PIPELINE, 'editor_briefs', f), path.join(FAKE_PIPELINE, 'editor_briefs', f));
 
@@ -467,8 +467,12 @@ print(json.dumps([a, b, c]))
   assert.strictEqual(b.error, null, b.lines.join('\n'));
   const d2 = JSON.parse(fs.readFileSync(path.join(DESKTOP, 'day_Cam2.json'), 'utf8'));
   assert.deepStrictEqual(d2.mics.map((m) => [m.angle, m.file_zero_sec]), [['Camera 2', 0]]);   // <clip> = one source
-  assert.ok(c.error && /no camera audio on Camera 3/.test(c.error), c.error);
-  console.log('✓ python: no mic WAVs → Camera 1 camera audio (TOD timecode), AUDIO_ANGLE pick, angle without audio refused');
+  // an Audio pick with no sound falls back to the default instead of stopping (WSSS, 2026-11-30)
+  assert.strictEqual(c.error, null, c.lines.join('\n'));
+  const d3 = JSON.parse(fs.readFileSync(path.join(DESKTOP, 'day_Cam3.json'), 'utf8'));
+  assert.strictEqual(d3.audio_angle_ignored, 'Camera 3');
+  assert.strictEqual(d3.mics[0].angle, 'Camera 1');
+  console.log('✓ python: no mic WAVs → Camera 1 camera audio (TOD timecode), AUDIO_ANGLE pick, angle without audio falls back');
 }
 
 // ── 2b'. RB_MC_2 (2026-11-20): the ATEM mp4's sound under a 4K MXF picture ──
@@ -832,6 +836,24 @@ print(json.dumps({"v": v, "line": line, "marks": tl.m, "tr": [i.tr for i in tl.i
   assert.strictEqual(wr.unlinked, '2 linked clip(s) unlinked ✓');
   assert.ok(/^✗ unlink failed: 2 of 2 linked clip\(s\) still linked; unlink by hand/.test(wr.no_api), wr.no_api);
   assert.ok(/markers 2\/2 \(red 1, yellow 1\); backchannels opened quieter: 1\/1, 2 crossfade/.test(wr.line), wr.line);
+  // headless (prepare_folder.py): no WAVs in the multicam; the day file's mic pieces are used instead.
+  // One mixer file cut at a skip: 0–10 s of the multicam = file 0–10 s; 16 s on = file 10 s on (6 s lost)
+  const hl = JSON.parse(execFileSync(PY, ['-c', String.raw`
+import json, sys, io, contextlib, os
+sys.path.insert(0, sys.argv[1]); os.chdir(sys.argv[2])
+with contextlib.redirect_stdout(io.StringIO()):
+    import write_timeline_xml as m
+    m.DAY_MICS = [{"name": "01MIC1.WAV", "angle": "Camera 2", "path": "N:/a/01MIC1.WAV", "file_zero_sec": 0, "from_sec": 0, "to_sec": 10},
+                  {"name": "01MIC1.WAV", "angle": "Camera 2", "path": "N:/a/01MIC1.WAV", "file_zero_sec": 6, "from_sec": 16, "to_sec": 100}]
+    m.main(["mcdef.fcpxml", "hl.fcpxml", "Camera 2=Camera 2", "joined=J", "T_plan.json"])
+print(json.dumps({"pieces": [{k: p[k] for k in ("path", "in", "len", "rec")} for p in m.LAST_MIC_PIECES], "uncovered": m.LAST_MIC_UNCOVERED}))
+`, PIPELINE, wt], { encoding: 'utf8', env: { ...process.env, HOME: wt } }).trim().split('\n').pop());
+  // the second shot (multicam 300–600) starts inside the lost 6 s: frames 300–383 have no mixer audio (a gap)
+  assert.strictEqual(hl.uncovered, 84);
+  // multicam frame 384 (16 s) is file frame 240 (10 s); frame 400 → 256
+  assert.deepStrictEqual(hl.pieces.map((p) => [p.in, p.len, p.rec]), [[0, 120, 0], [120, 80, 120], [240, 16, 284], [256, 20, 300], [276, 180, 320]]);
+  assert.ok(hl.pieces.every((p) => p.path === 'N:/a/01MIC1.WAV'));
+  console.log('✓ headless: mic pieces from the day file, a mixer skip left as a gap');
   // stage (Bill Smith, 2026-11-05): a short pause isn't worth an angle change; a trimmed long one is
   // covered on the other angle for a beat, then back to Claude's shot (and its later shots kept)
   const stageDir = path.join(TMP, 'stage');

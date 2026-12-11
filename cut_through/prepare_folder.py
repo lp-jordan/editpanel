@@ -1,0 +1,338 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Cut-through headless step 1 (Prep from a folder): describe a shoot from its footage folder, with no
+Resolve — the overnight run's stand-in for prepare_multicam.py. Plan: docs/cut-through-headless-plan.md.
+
+Writes the same day_<LABEL>.json prepare_multicam.py writes (Transcribe, Videos, Plan and Build read
+only that), describing the multicam the morning Build will make from the same files with the
+multicam button's rules (helper/commands/create_multicam.py): cameras 1–4 and 6 (slate), angles
+"Camera N", synced by timecode, starting at the earliest camera clip.
+
+Folder layout (any depth under FOLDER):
+  …/CAM <n>/…        camera clips (.mxf .mp4 .mov), with timecode (Deity TC-1s)
+  …/AUDIO/<take>/…   the mixer's takes (Allen & Heath CQ: one mono WAV per channel, e.g.
+                     CQ-MT030/01MIC1.WAV; the channel is the name's leading number). One
+                     multichannel WAV per take also works (channel n = the file's nth channel).
+The mixer's files have no timecode of their own: the LTC track (LTC_CHANNEL, default 7) is decoded
+through each take (ltc.py), and every take is cut into pieces at its skips and where its clock
+drifts, each piece placed at its own true time. Mic entries are per piece, so the lost seconds of a
+skip become a real gap.
+
+Settings (globals, or key=value on the command line):
+  FOLDER   the shoot folder                      LABEL   the run's label
+  OUT_DIR  the run folder                        MC      the multicam's name (default LABEL)
+  ROLES    mixer channel → the angle of the person on that mic, "1=Camera 2;2=Camera 3"
+  LTC_CHANNEL  7                                 AUDIO_SHIFT_FRAMES  0 (+ = mics later, the
+                                                 wireless delay; measured on a real shoot)
+  FFMPEG   ffmpeg to read clip timecode (env FFMPEG_PATH, else ffmpeg on the PATH)
+No ROLES (or no AUDIO folder): the day's audio is Camera 1's own sound, as prepare_multicam.py does
+for a multicam without mic WAVs.
+
+Run with the transcription pack's Python (ltc.py needs numpy):
+    python prepare_folder.py FOLDER="D:\\Shoots\\Session" LABEL=Session OUT_DIR="…" ROLES="1=Camera 2"
+Report: OUT_DIR/day_prep_<LABEL>.txt. Nothing in FOLDER is ever written.
+"""
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+from fractions import Fraction
+from typing import Dict, List, Optional
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import ltc  # noqa: E402
+
+
+def _common():
+    spec = importlib.util.spec_from_file_location("cut_through_common", os.path.join(HERE, "common.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_c = _common()
+
+CAMERAS = {1, 2, 3, 4, 6}                 # as the multicam button: 1–4 = angles, 6 = slate
+VIDEO_EXTS = {".mxf", ".mp4", ".mov"}
+AUDIO_EXTS = {".wav", ".bwf"}
+CAM_RE = re.compile(r"CAM\s*0*(\d+)", re.IGNORECASE)
+AUDIO_DIR_RE = re.compile(r"^audio$", re.IGNORECASE)
+_lines: List[str] = []
+
+
+def say(msg: str = "") -> None:
+    print(msg, flush=True)
+    _lines.append(msg)
+
+
+def phase(text: str) -> None:
+    print(f"▸ {text}", flush=True)
+
+
+def settings(argv: List[str]) -> Dict[str, str]:
+    g = {k: v for k, v in globals().items() if k.isupper() and isinstance(v, str)}
+    for a in argv:
+        if "=" in a:
+            k, v = a.split("=", 1)
+            g[k.strip().upper()] = v.strip()
+    return g
+
+
+def parse_roles(text: str) -> Dict[int, str]:
+    """"1=Camera 2;2=Camera 3" → {1: "Camera 2", 2: "Camera 3"}."""
+    out = {}
+    for part in re.split(r"[;,\n]", text or ""):
+        if "=" in part:
+            ch, angle = part.split("=", 1)
+            if ch.strip().isdigit() and angle.strip():
+                out[int(ch.strip())] = angle.strip()
+    return out
+
+
+# ── cameras ──────────────────────────────────────────────────────────────────────────────────────
+
+FPS_TEXT = {"23.98": "24000/1001", "23.976": "24000/1001", "29.97": "30000/1001", "59.94": "60000/1001",
+            "47.95": "48000/1001", "24": "24/1", "25": "25/1", "30": "30/1", "50": "50/1", "60": "60/1", "48": "48/1"}
+
+
+def probe(ffmpeg: str, path: str) -> Optional[dict]:
+    """A clip's timecode, frame rate, length and whether it has sound, from ffmpeg's own report."""
+    try:
+        r = subprocess.run([ffmpeg, "-hide_banner", "-i", path], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=60)
+    except Exception:
+        return None
+    t = r.stderr
+    tc = re.search(r"timecode\s*:\s*(\d\d:\d\d:\d\d[:;]\d\d)", t)
+    dur = re.search(r"Duration:\s*(\d+):(\d+):([\d.]+)", t)
+    fps = re.search(r"Video:.*?,\s*([\d.]+)\s*fps", t)
+    if not (tc and dur and fps):
+        return None
+    fr = FPS_TEXT.get(fps.group(1))
+    if not fr:
+        n = float(fps.group(1))
+        fr = f"{round(n)}/1"
+    fd = ltc.frame_duration(fr)
+    seconds = int(dur.group(1)) * 3600 + int(dur.group(2)) * 60 + float(dur.group(3))
+    return {"tc": tc.group(1), "fd": fd, "frames": int(round(seconds / float(fd))),
+            "audio": bool(re.search(r"Stream #\d+:\d+.*?Audio:", t))}
+
+
+def find_cameras(folder: str) -> List[dict]:
+    out = []
+    for root, dirs, files in os.walk(folder):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and not AUDIO_DIR_RE.match(d)]
+        rel = os.path.relpath(root, folder).split(os.sep)
+        cam = next((int(m.group(1)) for part in reversed(rel) for m in [CAM_RE.search(part)] if m), None)
+        if cam is None:
+            continue
+        for f in sorted(files):
+            if os.path.splitext(f)[1].lower() in VIDEO_EXTS and not f.startswith("."):
+                out.append({"cam": cam, "path": os.path.join(root, f), "name": f})
+    return out
+
+
+# ── mixer ────────────────────────────────────────────────────────────────────────────────────────
+
+def find_takes(folder: str) -> List[dict]:
+    """Every take under an AUDIO folder: {take, dir, files: {channel: path}} (or poly: path)."""
+    takes = []
+    for root, dirs, files in os.walk(folder):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        parts = os.path.relpath(root, folder).split(os.sep)
+        if not any(AUDIO_DIR_RE.match(p) for p in parts):
+            continue
+        wavs = sorted(f for f in files if os.path.splitext(f)[1].lower() in AUDIO_EXTS and not f.startswith("."))
+        if not wavs:
+            continue
+        chans = {}
+        for f in wavs:
+            m = re.match(r"^(?:CH)?\s*(\d{1,2})", f, re.IGNORECASE)
+            if m:
+                chans.setdefault(int(m.group(1)), os.path.join(root, f))
+        take = {"take": os.path.basename(root), "dir": root, "files": chans}
+        if len(wavs) == 1 and len(chans) <= 1:
+            take["poly"] = os.path.join(root, wavs[0])
+        takes.append(take)
+    return takes
+
+
+def take_ltc(take: dict, ltc_ch: int, fd: Fraction) -> dict:
+    """Decode one take's LTC → its pieces (ltc.pieces) + the file it was read from."""
+    if take.get("poly"):
+        path, idx = take["poly"], ltc_ch - 1
+    else:
+        path, idx = take["files"].get(ltc_ch), 0
+    if not path:
+        return {"error": f"no channel {ltc_ch} file", "pieces": [], "skips": [], "coverage": 0.0}
+    try:
+        frames, w = ltc.read_file(path, fd, idx)
+    except Exception as exc:
+        return {"error": str(exc), "pieces": [], "skips": [], "coverage": 0.0}
+    res = ltc.pieces(frames, fd, w.rate, w.frames)
+    res.update({"rate": w.rate, "samples": w.frames, "path": path})
+    return res
+
+
+# ── day file ─────────────────────────────────────────────────────────────────────────────────────
+
+def build_day(st: Dict[str, str]) -> dict:
+    folder = st.get("FOLDER") or ""
+    if not os.path.isdir(folder):
+        raise RuntimeError(f"Footage folder not found: {folder!r}")
+    label = st.get("LABEL") or os.path.basename(folder.rstrip("\\/"))
+    ffmpeg = st.get("FFMPEG") or os.environ.get("FFMPEG_PATH") or "ffmpeg"
+    roles = parse_roles(st.get("ROLES", ""))
+    ltc_ch = int(st.get("LTC_CHANNEL") or 7)
+    shift = int(st.get("AUDIO_SHIFT_FRAMES") or 0)
+
+    phase("Reading the camera clips")
+    found = find_cameras(folder)
+    left_out = sorted({c["cam"] for c in found if c["cam"] not in CAMERAS})
+    clips = []
+    for c in found:
+        if c["cam"] not in CAMERAS:
+            continue
+        p = probe(ffmpeg, c["path"])
+        if p is None:
+            say(f"   ✗ {os.path.relpath(c['path'], folder)}: no timecode or frame rate — left out")
+            continue
+        clips.append({**c, **p})
+    if not clips:
+        raise RuntimeError("No timecoded camera clips in CAM folders under " + folder)
+    rates = sorted({str(c["fd"]) for c in clips})
+    fd = min((c["fd"] for c in clips), key=lambda f: sum(1 for c in clips if c["fd"] != f))   # the most common
+    if len(rates) > 1:
+        say(f"   ⚠ mixed frame rates {rates}: using {fd}")
+    fps = 1 / float(fd)
+    for c in clips:
+        c["in_f"] = _c.tc_to_frames(c["tc"], 1 / float(c["fd"]))
+    origin = min(c["in_f"] for c in clips)
+    drop = _c._is_drop_frame(clips[0]["tc"])
+
+    def sec(frames) -> float:
+        return float(Fraction(frames) * fd)
+
+    angles = [f"Camera {n}" for n in sorted({c["cam"] for c in clips})]
+    pics, cams, pictures, length = [], [], [], 0
+    for c in sorted(clips, key=lambda c: (c["cam"], c["in_f"])):
+        a, b = c["in_f"] - origin, c["in_f"] - origin + c["frames"]
+        length = max(length, b)
+        item = {"angle": f"Camera {c['cam']}", "path": c["path"], "file_zero_sec": sec(a),
+                "from_sec": sec(a), "to_sec": sec(b)}
+        pics.append(item)
+        if c["cam"] != 6:
+            pictures.append((Fraction(a) * fd, Fraction(b) * fd))
+        if c["audio"]:
+            cams.append({**item, "name": c["name"], "channels": 1, "camera": True})
+    say(f"Cameras: {len(clips)} clip(s) on {angles}" + (f"; left out cameras {left_out}" if left_out else "")
+        + f"; {fps:.3f} fps; multicam starts {_c.frames_to_tc(origin, fps, drop)}")
+
+    # the mixer
+    mics, mixer = [], {"ltc_channel": ltc_ch, "roles": {str(k): v for k, v in roles.items()},
+                       "shift_frames": shift, "takes": []}
+    takes = find_takes(folder)
+    if takes and not roles:
+        say(f"   ⚠ {len(takes)} mixer take(s) found but no ROLES (which channel is whose mic): using camera audio")
+    if takes and roles:
+        bad = [a for a in roles.values() if a not in angles]
+        if bad:
+            raise RuntimeError(f"ROLES names angle(s) {bad} that no camera folder makes (angles: {angles})")
+    for i, take in enumerate(takes if roles else [], 1):
+        phase(f"Reading timecode on mixer take {i}/{len(takes)} ({take['take']})")
+        res = take_ltc(take, ltc_ch, fd)
+        t = {"take": take["take"], "coverage": round(res.get("coverage", 0.0), 3),
+             "drift_ppm": None if res.get("drift_ppm") is None else round(res["drift_ppm"], 1),
+             "pieces": len(res["pieces"]), "skips": [], "error": res.get("error")}
+        if not res["pieces"]:
+            t["error"] = t["error"] or "no readable timecode"
+            say(f"   ✗ take {take['take']}: {t['error']} — its mics are left out (the cut uses camera audio there)")
+            mixer["takes"].append(t)
+            continue
+        rate = res["rate"]
+        for s in res["skips"]:
+            at = (s["tc_after"] - origin) * float(fd)          # where the new time starts in the multicam
+            t["skips"].append({"mc_sec": round(at, 3), "lost_sec": round(s["lost_sec"], 3)})
+        if take.get("poly"):
+            t["error"] = "one multichannel file per take: Transcribe can't read one channel of it yet"
+            say(f"   ✗ take {take['take']}: {t['error']} — its mics are left out")
+            mixer["takes"].append(t)
+            continue
+        for ch, angle in sorted(roles.items()):
+            path = take["files"].get(ch)
+            if not path:
+                say(f"   ⚠ take {take['take']}: no file for channel {ch} ({angle})")
+                continue
+            for p in res["pieces"]:
+                start_mc = (p["tc_from"] - origin + shift) * float(fd)          # true time of the piece's first sample
+                f_from, f_to = p["file_from"] / rate, p["file_to"] / rate
+                mics.append({"name": os.path.basename(path), "angle": angle, "path": path,
+                             "file_zero_sec": round(start_mc - f_from, 6),
+                             "from_sec": round(start_mc, 6), "to_sec": round(start_mc + (f_to - f_from), 6),
+                             "channels": 1, "take": take["take"], "mixer_channel": ch})
+        mixer["takes"].append(t)
+        say(f"   take {take['take']}: LTC {t['coverage']:.0%} readable, drift "
+            f"{'?' if t['drift_ppm'] is None else t['drift_ppm']} ppm, {t['pieces']} piece(s)"
+            + "".join(f"; SKIP at {s['mc_sec'] / 60:.2f} min ({s['lost_sec']:+.1f}s lost)" for s in t["skips"]))
+    if mics:
+        for m in mics:                                  # the multicam ends with its cameras: mics past it are cut there
+            m["to_sec"] = min(m["to_sec"], sec(length))
+        mics = [m for m in mics if m["to_sec"] > m["from_sec"] and m["to_sec"] > 0]
+
+    mc = st.get("MC") or label
+    day = {"multicam": mc, "fps": fps, "frame_sec": [fd.numerator, fd.denominator],
+           "tc_start_sec": sec(origin), "length_sec": sec(length), "angles": angles,
+           "mics": mics, "camera_audio": cams, "picture_clips": pics,
+           "recordings": [{"from_sec": float(a), "to_sec": float(b)} for a, b in _c.merge_spans(pictures, Fraction(1, 2))],
+           "label": label, "project": st.get("PROJECT") or "", "source": "folder", "folder": folder,
+           "start_tc": _c.frames_to_tc(origin, fps, drop), "mixer": mixer}
+    # the day's audio, as prepare_multicam.pick_audio: mic WAVs, else Camera 1's own sound
+    day["camera_audio_angles"] = sorted({c["angle"] for c in cams}, key=lambda a: (len(a), a))
+    day["audio_source"], day["wav_mics"] = "wav", len(mics)
+    cams_all = day.pop("camera_audio")
+    if not mics:
+        want = "Camera 1" if "Camera 1" in day["camera_audio_angles"] else (day["camera_audio_angles"] or [None])[0]
+        picked = [c for c in cams_all if c["angle"] == want]
+        if not picked:
+            raise RuntimeError("No audio: no mixer mics and no camera clip with sound")
+        day["mics"], day["audio_source"] = picked, "camera"
+    return day
+
+
+def main(argv: List[str]) -> int:
+    st = settings(argv)
+    out_dir = st.get("OUT_DIR") or os.path.expanduser("~/Desktop")
+    label = st.get("LABEL") or "Folder"
+    os.makedirs(out_dir, exist_ok=True)
+    ok = False
+    try:
+        say(f"Prep from folder {st.get('FOLDER')} — {label}")
+        day = build_day(st)
+        out = os.path.join(out_dir, f"day_{day['label']}.json")
+        json.dump(day, open(out, "w", encoding="utf-8"), indent=1)
+        say(f"Multicam '{day['multicam']}' (made by the morning Build): {day['length_sec'] / 60:.1f} min, "
+            f"angles {day['angles']}; {len(day['recordings'])} recording(s)")
+        say(f"   audio: " + (f"{len(day['mics'])} mic piece(s) from the mixer" if day["audio_source"] == "wav"
+                             else f"{day['mics'][0]['angle']}'s own sound"))
+        skips = [s for t in day["mixer"]["takes"] for s in t["skips"]]
+        if skips:
+            say(f"   {len(skips)} mixer skip(s): listen there (the lost seconds are a gap on the mics)")
+        say(f"Saved {out}")
+        ok = True
+    except Exception as exc:
+        say(f"\n✗ STOPPED: {exc}")
+    finally:
+        try:
+            with open(os.path.join(out_dir, f"day_prep_{label}.txt"), "w", encoding="utf-8") as fh:
+                fh.write("\n".join(_lines) + "\n")
+        except Exception as exc:
+            print(f"(Couldn't save report: {exc})")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
