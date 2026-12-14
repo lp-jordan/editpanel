@@ -765,6 +765,7 @@ function CtOvernight({ headless, steps, project, busy, error, onAdd, onRun, onSt
                   )}
                   {r.skips > 0 && <span className="tag warning">{r.skips} mixer skip{r.skips === 1 ? '' : 's'}</span>}
                   {r.noLtc > 0 && <span className="tag warning">{r.noLtc} take{r.noLtc === 1 ? '' : 's'} without timecode</span>}
+                  {r.notes && r.notes.length > 0 && <span className="tag" title={r.notes.join('\n')}>{r.notes.length} note{r.notes.length === 1 ? '' : 's'}</span>}
                   {it.error && <span className="ct-queue-failed">{it.error}</span>}
                 </div>
                 <div className="ct-queue-actions">

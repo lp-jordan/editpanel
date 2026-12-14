@@ -330,6 +330,7 @@ function findVideos({ day, words = null, notes = [], offsetSec = 0, label = 'vid
 
   // 3. names, flags, who talks
   const seen = {};
+  let noCode = 0;                                          // a recording the slate didn't name: no-code_1, no-code_2… (Jordan 2026-12-14)
   const videos = kept.map((v, i) => {
     const n = i + 1;
     const flags = [];
@@ -353,7 +354,7 @@ function findVideos({ day, words = null, notes = [], offsetSec = 0, label = 'vid
     const kind = mics.length > 1 && who.speakers.length >= 2 ? 'convo' : 'solo';
     const talker = kind === 'solo' ? (who.speakers[0] || who.top || mics[0] || null) : null;
     const span_ = v.markIdx !== null && v.markIdx < S.length ? S[v.markIdx] : null;
-    const base = (span_ && cleanName(span_.name)) || cleanName(v.code) || `${label} video ${n}`;
+    const base = (span_ && cleanName(span_.name)) || cleanName(v.code) || `no-code_${++noCode}`;
     seen[base] = (seen[base] || 0) + 1;
     const name = seen[base] > 1 ? `${base} (${seen[base]})` : base;
     return {
@@ -385,9 +386,10 @@ function spanTimelines({ day, notes = [], offsetSec = 0, label = 'video' }) {
   const total = {};
   for (const s of spans) if (s.code) total[s.code] = (total[s.code] || 0) + 1;
   const seen = {};
+  let noCode = 0;
   return spans.map((s) => {
     seen[s.code] = (seen[s.code] || 0) + 1;
-    const name = !s.code ? `${label} video ${s.n}_raw`
+    const name = !s.code ? `no-code_${++noCode}_raw`
       : total[s.code] > 1 ? `${s.code}_raw (${seen[s.code]})` : `${s.code}_raw`;
     return { name, code: s.code || null, segments: [[s.a, s.b]] };
   });

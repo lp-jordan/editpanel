@@ -124,6 +124,33 @@ for (const [rel, bytes] of [['CAM 1/A001.MXF', 10], ['CAM 2/B001.MP4', 10], ['CA
   assert.strictEqual(waited, 0, 'no wait for a folder whose footage is already in');
   console.log('✓ start now: a folder already full of footage runs without the 10-min wait');
 
+  // ── nothing stops a run: LPOS unreachable → split by recordings; no-code videos and Prep's notes are notes ──
+  prefs.cutThrough.headless.items = [];
+  fs.rmSync(f.day, { force: true });
+  fs.rmSync(f.videos, { force: true });
+  const seenArgs = [];
+  eng.runPrep = async () => { touch(f.day); return snap({ day: { audio_source: 'wav', mixer: { takes: [] }, notes: ['ATEM clock 29 frame(s) ahead of the TC-1s: corrected'] } }); };
+  eng.findVideos = async (a = {}) => {
+    seenArgs.push(a);
+    if (!a.noSlate) throw new Error('LPOS not connected');
+    touch(f.videos);
+    videos = [{ id: 'v01', code: 'J0301', include: true, plan: { status: 'planned' } }, { id: 'v02', code: null, include: true, plan: { status: 'planned' } },
+      { id: 'v03', code: null, include: true, plan: { status: 'planned' } }];
+    return snap();
+  };
+  const h4 = createHeadless({ eng, getPrefs: () => prefs, setPrefs: (p) => { prefs = { ...prefs, ...p }; }, emit: () => {}, now: () => clock, sleep: async () => {} });
+  h4.add({ folder: shoot, project: 'ProjA', label: 'NoLpos', waitForIngest: false });
+  h4.run();
+  await h4.whenIdle();
+  const it4 = prefs.cutThrough.headless.items[0];
+  assert.strictEqual(it4.status, 'ready', it4.error);
+  assert.ok(seenArgs.some((a) => a.noSlate), 'fell back to recordings');
+  assert.strictEqual(it4.result.noCode, 2);
+  assert.ok(it4.result.notes.some((n) => /^Slate log not read/.test(n)), JSON.stringify(it4.result.notes));
+  assert.ok(it4.result.notes.some((n) => /2 recordings with no slate code: named no-code_1/.test(n)), JSON.stringify(it4.result.notes));
+  assert.ok(it4.result.notes.some((n) => /ATEM clock/.test(n)), JSON.stringify(it4.result.notes));
+  console.log('✓ never stops: no LPOS → split by recordings; no-code videos and Prep notes kept as notes');
+
   fs.rmSync(TMP, { recursive: true, force: true });
   console.log('all passed');
 })().catch((err) => { console.error(err); process.exit(1); });

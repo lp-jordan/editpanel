@@ -1295,9 +1295,9 @@ const vlib = require('../electron/workers/cut_through_videos');
   const split = v[1].from * 1001 / 24000;
   assert.ok(split > 290 && split < 296, `B2 starts at ${split} s, not in the pause`);
   assert.ok(v.every((x) => x.kind === 'solo' && x.talker === 'Camera 1' && x.include), JSON.stringify(v));
-  // no slate: one video per recording, flagged, named by the label
+  // no slate: one video per recording, flagged, named no-code_N (never stops a run)
   const plain = vlib.findVideos({ day, words, notes: [], label: 'Day' });
-  assert.deepStrictEqual(plain.map((x) => [x.name, x.flags.includes('No J-code')]), [['Day video 1', true], ['Day video 2', true], ['Day video 3', true]]);
+  assert.deepStrictEqual(plain.map((x) => [x.name, x.flags.includes('No J-code')]), [['no-code_1', true], ['no-code_2', true], ['no-code_3', true]]);
   assert.strictEqual(vlib.cleanName('A1: "intro" = x'), 'A1 intro x');
   // the editor joins videos the slate split: one video, the stop between cut, kept by a join range
   const j = vlib.findVideos({ day, words, notes, offsetSec: off.offsetSec, label: 'Day', joins: [[v[0].from, v[1].to]] });
@@ -1308,7 +1308,7 @@ const vlib = require('../electron/workers/cut_through_videos');
   const sp = vlib.findVideos({ day, words, notes, offsetSec: off.offsetSec, label: 'Day',
     spans: [{ from: v[1].from + 24, to: mid, name: 'Keynote: Smith' }, { from: mid, to: v[1].to, name: '' }] });
   assert.deepStrictEqual(sp.map((x) => [x.name, x.from, x.to, Boolean(x.fromMarker)]),
-    [['Keynote Smith', v[1].from + 24, mid, true], [v[1].code || 'Day video 2', mid, v[1].to, true]], JSON.stringify(sp.map((x) => [x.name, x.from, x.to])));
+    [['Keynote Smith', v[1].from + 24, mid, true], [v[1].code || 'no-code_1', mid, v[1].to, true]], JSON.stringify(sp.map((x) => [x.name, x.from, x.to])));
   assert.ok(sp[0].id.endsWith('_Keynote_Smith') && !sp[0].flags.includes('No J-code'), JSON.stringify(sp[0]));
   // "starts at H6": a project shot over several days, only that day from H6 on
   const dayM = { frame_sec: [1, 24], tc_start_sec: 36000, length_sec: 1300, recordings: [{ from_sec: 0, to_sec: 600 }, { from_sec: 700, to_sec: 1200 }] };

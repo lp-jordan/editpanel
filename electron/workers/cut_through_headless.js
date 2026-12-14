@@ -193,15 +193,25 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
       if (snap.steps.prep.status !== 'done') throw new Error(snap.steps.prep.error || `Prep ${snap.steps.prep.status}`);
       const mixer = (snap.day && snap.day.mixer) || {};
       it.result = { ...(it.result || {}), skips: (mixer.takes || []).reduce((n, t) => n + ((t.skips || []).length), 0),
-        noLtc: (mixer.takes || []).filter((t) => t.error).length, audio: snap.day && snap.day.audio_source };
+        noLtc: (mixer.takes || []).filter((t) => t.error).length, audio: snap.day && snap.day.audio_source,
+        notes: [...((snap.day && snap.day.notes) || [])] };
     } else if (phase === 'transcribe') {
       snap = await eng.runTranscribe({});
       if (snap.steps.transcribe.status !== 'done') throw new Error(snap.steps.transcribe.error || `Transcribe ${snap.steps.transcribe.status}`);
     } else if (phase === 'videos') {
-      snap = snap.slateAngle ? await eng.readSlate({ useClaude: false }) : await eng.findVideos({});
-      const n = ((snap.videos && snap.videos.videos) || []).length;
-      if (!n) throw new Error('No videos found');
-      it.result = { ...(it.result || {}), videos: n };
+      // never stops here for the slate: no LPOS, or a slate that can't be read, splits by recordings
+      const notes = [...((it.result && it.result.notes) || [])].filter((x) => !/^Slate log not read|no slate code/.test(x));
+      try {
+        snap = snap.slateAngle ? await eng.readSlate({ useClaude: false }) : await eng.findVideos({});
+      } catch (err) {
+        notes.push(`Slate log not read (${(err && err.message) || err}): split by recordings`);
+        snap = await eng.findVideos({ noSlate: true });
+      }
+      const list = (snap.videos && snap.videos.videos) || [];
+      if (!list.length) throw new Error('No videos found');
+      const noCode = list.filter((v) => !v.code && !v.fromMarker && !v.marked).length;
+      if (noCode) notes.push(`${noCode} recording${noCode === 1 ? '' : 's'} with no slate code: named no-code_1${noCode > 1 ? '…' : ''}`);
+      it.result = { ...(it.result || {}), videos: list.length, noCode, notes };
     } else {
       const todo = ((snap.videos && snap.videos.videos) || []).filter((v) => v.include && !(v.plan && v.plan.status === 'planned'));
       if (todo.length) {
@@ -210,6 +220,11 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
         if (snap.steps.plan.status === 'failed') throw new Error(snap.steps.plan.error || 'Plan failed');
       }
       it.result = { ...(it.result || {}), ...planned(eng.snapshot()) };
+      if (it.result.failed) {
+        const notes = [...(it.result.notes || [])].filter((x) => !/couldn't be planned$/.test(x));
+        notes.push(`${it.result.failed} video${it.result.failed === 1 ? '' : 's'} couldn't be planned`);
+        it.result.notes = notes;
+      }
     }
     it.done = { ...it.done, [phase]: true };
   }
