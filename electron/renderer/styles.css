@@ -5540,8 +5540,7 @@ button.status-bar-chip-btn:disabled {
 .cts-speakers { display: flex; flex-direction: column; gap: 8px; }
 .cts-speaker { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
 .cts-mini { display: flex; align-items: center; gap: 8px; font-size: 0.78rem; color: var(--text-dim); }
-.cts-mini input { width: 70px; }
-.cts-two { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.cts-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .cts-field { display: flex; flex-direction: column; gap: 5px; font-size: 0.78rem; color: var(--text-dim); }
 .cts-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .cts-stages { padding: 0; overflow: hidden; }
@@ -5585,3 +5584,13 @@ button.status-bar-chip-btn:disabled {
 .cts-ok { color: var(--success); }
 .cts-fail { color: var(--danger); }
 @media (max-width: 760px) { .cts-tiles, .cts-two { grid-template-columns: repeat(2, minmax(0, 1fr)); } .cts-vrow { grid-template-columns: minmax(0, 1fr) 80px; } .cts-vrow > :nth-child(2), .cts-vrow > :nth-child(3) { display: none; } }
+.cts-icon-btn { width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center; flex: none; border-radius: 999px;
+  border: 1px solid var(--border); background: var(--surface); color: var(--text-muted); cursor: pointer; transition: border-color 160ms ease, color 160ms ease; }
+.cts-icon-btn:hover:not(:disabled) { border-color: var(--border-strong); color: var(--text-strong); }
+.cts-icon-btn:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.cts-icon-btn:disabled { opacity: 0.4; cursor: default; }
+.cts-icon-btn.is-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-contrast); }
+.cts-icon-btn.is-primary:hover:not(:disabled) { background: var(--accent-strong); color: var(--accent-contrast); }
+.cts-input-sm { width: auto; min-width: 64px; padding: 6px 10px; font-size: 0.84rem; }
+.cts-field .settings-input { font-size: 0.9rem; }
+.cts-field textarea.settings-input { resize: vertical; font-family: inherit; }

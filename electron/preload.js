@@ -228,6 +228,7 @@ contextBridge.exposeInMainWorld('cutThroughAPI', {
   headlessFromIngest: (payload) => ipcRenderer.invoke('cut-through:headless-from-ingest', payload),
   headlessStop: () => ipcRenderer.invoke('cut-through:headless-stop'),
   scanFolder: (folder) => ipcRenderer.invoke('cut-through:scan-folder', { folder }),
+  probeAudio: (folder) => ipcRenderer.invoke('cut-through:probe-audio', { folder }),
   updateSettings: (patch) => ipcRenderer.invoke('cut-through:settings', patch),
   checkSetup: () => ipcRenderer.invoke('cut-through:check-setup'),
   installPack: () => ipcRenderer.invoke('cut-through:install-pack'),

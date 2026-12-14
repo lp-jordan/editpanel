@@ -87,6 +87,128 @@ function scanFolder(folder) {
   return out;
 }
 
+/** One mono WAV channel file: where its samples are and how they're stored. null when unreadable. */
+function wavInfo(fd) {
+  const head = Buffer.alloc(12);
+  if (fs.readSync(fd, head, 0, 12, 0) < 12 || head.toString('ascii', 0, 4) !== 'RIFF' || head.toString('ascii', 8, 12) !== 'WAVE') return null;
+  let pos = 12;
+  let fmt = null;
+  const ch = Buffer.alloc(8);
+  for (let n = 0; n < 64; n += 1) {
+    if (fs.readSync(fd, ch, 0, 8, pos) < 8) return null;
+    const id = ch.toString('ascii', 0, 4);
+    const size = ch.readUInt32LE(4);
+    if (id === 'fmt ') {
+      const b = Buffer.alloc(Math.min(size, 40));
+      fs.readSync(fd, b, 0, b.length, pos + 8);
+      fmt = { format: b.readUInt16LE(0), channels: b.readUInt16LE(2), rate: b.readUInt32LE(4), bits: b.readUInt16LE(14) };
+    } else if (id === 'data') {
+      if (!fmt) return null;
+      return { ...fmt, start: pos + 8, bytes: size, frame: (fmt.bits / 8) * fmt.channels };
+    }
+    pos += 8 + size + (size % 2);
+  }
+  return null;
+}
+
+/** Levels of a channel file, in dBFS, from `blocks` short reads spread through it (first channel only). */
+function wavLevels(file, blocks = 40, blockSec = 0.25) {
+  let fd = null;
+  try {
+    fd = fs.openSync(file, 'r');
+    const w = wavInfo(fd);
+    if (!w || ![16, 24, 32].includes(w.bits)) return null;
+    const total = Math.floor(w.bytes / w.frame);
+    const per = Math.max(1, Math.floor(w.rate * blockSec));
+    if (total < per) return null;
+    const out = [];
+    const buf = Buffer.alloc(per * w.frame);
+    const bps = w.bits / 8;
+    for (let k = 0; k < blocks; k += 1) {
+      const at = Math.floor(((k + 0.5) / blocks) * (total - per));
+      const got = fs.readSync(fd, buf, 0, buf.length, w.start + at * w.frame);
+      const n = Math.floor(got / w.frame);
+      let sum = 0;
+      for (let i = 0; i < n; i += 1) {
+        const o = i * w.frame;
+        let v;
+        if (w.format === 3 && w.bits === 32) v = buf.readFloatLE(o);
+        else if (w.bits === 16) v = buf.readInt16LE(o) / 32768;
+        else if (w.bits === 24) v = buf.readIntLE(o, 3) / 8388608;
+        else v = buf.readInt32LE(o) / 2147483648;
+        sum += v * v;
+      }
+      out.push(n ? 10 * Math.log10(sum / n + 1e-12) : -120);
+    }
+    return out.sort((a, b) => a - b);
+  } catch (_) {
+    return null;
+  } finally {
+    if (fd != null) try { fs.closeSync(fd); } catch (_) { /* closed */ }
+  }
+}
+
+const pctl = (sorted, q) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.round(q * (sorted.length - 1))))];
+
+/**
+ * A quick look at the mixer takes when a shoot folder is picked (no Python, a few seconds over the NAS):
+ * which takes carry timecode (this shoot; takes from earlier shoots on the same card usually don't), and
+ * which tracks are live in each → solo (one voice) or conversation (two or more speaker tracks).
+ * Same live rule as Prep (prepare_folder.live_tracks): p90 above −50 dBFS and 10 dB of movement.
+ */
+function probeTakes(folder, { ltcChannel = 7, speakerTracks = [4, 5, 6] } = {}) {
+  const takes = new Map();                       // take folder → { channel: file }
+  const walk = (dir, inAudio, depth) => {
+    if (depth > 8) return;
+    let ents = [];
+    try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
+    for (const e of ents) {
+      if (e.name.startsWith('.')) continue;
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) {
+        if (e.name.toLowerCase() !== 'cutthrough') walk(p, inAudio || /^audio$/i.test(e.name), depth + 1);
+        continue;
+      }
+      if (!inAudio || !AUDIO_EXTS.has(path.extname(e.name).toLowerCase()) || TEMP_RE.test(e.name)) continue;
+      const m = /^(?:CH)?\s*(\d{1,2})/i.exec(e.name);
+      if (!m) continue;
+      if (!takes.has(dir)) takes.set(dir, {});
+      takes.get(dir)[Number(m[1])] = p;
+    }
+  };
+  walk(folder, false, 0);
+  const entries = [...takes.entries()].sort(([a], [b]) => a.localeCompare(b));
+  // timecode first (a few short reads per take), then the tracks of this shoot's takes only
+  const tcOf = entries.map(([, chans]) => {
+    const tc = chans[ltcChannel] ? wavLevels(chans[ltcChannel], 12, 0.1) : null;
+    return Boolean(tc && pctl(tc, 0.5) > -40);
+  });
+  const anyTc = tcOf.some(Boolean);
+  const list = entries.map(([dir, chans], k) => {
+    const hasTc = tcOf[k];
+    if (anyTc && !hasTc) return { take: path.basename(dir), timecode: false, live: [], kind: null };
+    const live = [];
+    for (const [c, f] of Object.entries(chans)) {
+      if (Number(c) === ltcChannel) continue;
+      const lv = wavLevels(f);
+      if (lv && pctl(lv, 0.9) > -50 && pctl(lv, 0.9) - pctl(lv, 0.1) > 10) live.push(Number(c));
+    }
+    live.sort((a, b) => a - b);
+    const speakers = live.filter((c) => speakerTracks.includes(c));
+    const kind = speakers.length >= 2 ? 'convo' : live.length ? 'solo' : 'silent';
+    return { take: path.basename(dir), timecode: hasTc, live, kind };
+  });
+  const ours = anyTc ? list.filter((t) => t.timecode) : list;
+  return {
+    takes: list,
+    shoot: ours.length,
+    other: list.length - ours.length,
+    solo: ours.filter((t) => t.kind === 'solo').length,
+    convo: ours.filter((t) => t.kind === 'convo').length,
+    speakerTracks: [...new Set(ours.filter((t) => t.kind === 'convo').flatMap((t) => t.live.filter((c) => speakerTracks.includes(c))))].sort((a, b) => a - b)
+  };
+}
+
 /**
  * eng: { snapshot, select, runPrep, runTranscribe, readSlate, findVideos, planVideos, cancel, busy(),
  *        holdProject(on), useProject(name), restoreProject(), hasRunFolder(project), saveHeadless(label, settings), sanitizeLabel }
@@ -441,4 +563,4 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
   return { state, add, remove, run, stop, approve, markBuilt, isRunning: () => running, whenIdle: () => runPromise || Promise.resolve() };
 }
 
-module.exports = { createHeadless, scanFolder, PHASES };
+module.exports = { createHeadless, scanFolder, probeTakes, wavLevels, PHASES };

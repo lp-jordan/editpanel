@@ -109,13 +109,13 @@ function CtShoots({ headless, steps, buildAll, project, busy, error, onNew, onOp
         <span className="cts-grow" />
         {buildAll && <span className="dim">Building {buildAll.current} · {buildAll.done + 1} of {buildAll.total}</span>}
         {running
-          ? <button type="button" className="btn ghost" onClick={onStop}>Stop</button>
-          : waiting.length > 0 && <button type="button" className="btn ghost" disabled={busy || Boolean(buildAll)} onClick={onRun}>Run</button>}
+          ? <CtsIconButton icon="stop" label="Stop" onClick={onStop} />
+          : waiting.length > 0 && <CtsIconButton icon="play" label="Run" disabled={busy || Boolean(buildAll)} onClick={onRun} />}
+        <CtsIconButton icon="steps" label="Step by step" onClick={onStepByStep} />
         {!running && !buildAll && toBuild.length > 0 && (
           <button type="button" className="btn ghost" disabled={busy} onClick={onBuildAll}>Build all · {toBuild.length}</button>
         )}
-        <button type="button" className="btn ghost" onClick={onStepByStep}>Step by step</button>
-        <button type="button" className="btn primary" onClick={onNew}>New cut-through</button>
+        <CtsIconButton icon="plus" label="New cut-through" primary onClick={onNew} />
       </div>
       {error && <div className="notice error">{error}</div>}
       {!items.length && <div className="cts-empty dim">No shoots yet</div>}
@@ -145,17 +145,39 @@ function CtShoots({ headless, steps, buildAll, project, busy, error, onNew, onOp
 
 const CTS_SPEAKERS = [['4', 'Camera 2'], ['5', 'Camera 3'], ['6', 'Camera 4']];   // the usual setup
 
+/** Small icon buttons for moving around the cut-through screens (title + aria-label carry the word). */
+const CTS_ICONS = {
+  back: <path d="M15 18l-6-6 6-6" />,
+  plus: <path d="M12 5v14M5 12h14" />,
+  steps: <><path d="M9 6h11M9 12h11M9 18h11" /><path d="M4 6h.01M4 12h.01M4 18h.01" /></>,
+  play: <path d="M7 5l11 7-11 7z" />,
+  stop: <rect x="6" y="6" width="12" height="12" rx="1.5" />,
+  trash: <><path d="M4 7h16M10 11v6M14 11v6" /><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3" /></>,
+  folder: <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+};
+function CtsIconButton({ icon, label, onClick, disabled, primary }) {
+  return (
+    <button type="button" className={`cts-icon-btn${primary ? ' is-primary' : ''}`} aria-label={label} title={label} disabled={disabled} onClick={onClick}>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill={icon === 'play' || icon === 'stop' ? 'currentColor' : 'none'} stroke="currentColor"
+        strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{CTS_ICONS[icon]}</svg>
+    </button>
+  );
+}
+
 function CtNewShoot({ project, runFolder, onChooseRunFolder, onAdd, onBack, onMulticam, error: addError }) {
   const api = window.cutThroughAPI;
   const [folder, setFolder] = React.useState('');
   const [scan, setScan] = React.useState(null);
+  const [probe, setProbe] = React.useState(null);           // the mixer takes: solo / conversation (null = checking)
+  const [probing, setProbing] = React.useState(false);
   const [error, setError] = React.useState(null);
   const [label, setLabel] = React.useState('');
   const [ltc, setLtc] = React.useState(7);
   const [speakers, setSpeakers] = React.useState(CTS_SPEAKERS.map(([t, c]) => ({ track: t, cam: c })));
   const [speakersOpen, setSpeakersOpen] = React.useState(false);
+  const [moreOpen, setMoreOpen] = React.useState(false);
   const [shift, setShift] = React.useState(0);
-  const [delivery, setDelivery] = React.useState('');
+  const [delivery, setDelivery] = React.useState('scripted');
   const [direction, setDirection] = React.useState('');
   const [start, setStart] = React.useState('now');
   async function pick() {
@@ -163,16 +185,36 @@ function CtNewShoot({ project, runFolder, onChooseRunFolder, onAdd, onBack, onMu
     if (!r || r.canceled) return;
     setFolder(r.folderPath);
     setLabel((r.folderPath.split(/[\\/]/).filter(Boolean).pop() || '').replace(/[^A-Za-z0-9_-]+/g, '_'));
+    setProbe(null);
     const res = await api.scanFolder(r.folderPath);
     if (!res.ok) { setError(res.error); setScan(null); return; }
     setError(null);
     setScan(res.data);
     if (res.data.channels.length && !res.data.channels.includes(7)) setLtc(res.data.channels[res.data.channels.length - 1]);
     setStart(res.data.copying ? 'ingest' : 'now');
+    if (res.data.takes && api.probeAudio) {
+      setProbing(true);
+      const p = await api.probeAudio(r.folderPath);
+      setProbing(false);
+      setProbe(p && p.ok ? p.data : { failed: true });
+    }
   }
   const cams = scan ? Object.keys(scan.cameras).map(Number).filter((n) => [1, 2, 3, 4].includes(n)).sort((a, b) => a - b) : [];
   const atem = scan ? Object.keys(scan.atem || {}).map(Number).sort((a, b) => a - b) : [];
   const usual = speakers.every((s, k) => s.track === CTS_SPEAKERS[k][0] && s.cam === CTS_SPEAKERS[k][1]);
+  const known = probe && !probe.failed;
+  // what the mixer holds decides what's asked: speakers only for conversations, delivery only for solos
+  const hasConvo = !known || probe.convo > 0;
+  const hasSolo = !known || probe.solo > 0;
+  const mixerLine = !scan || !scan.takes ? 'No mixer takes'
+    : probing ? `${scan.takes} take${scan.takes === 1 ? '' : 's'} · checking the tracks…`
+      : known ? [
+        `${probe.shoot} take${probe.shoot === 1 ? '' : 's'} this shoot`,
+        probe.other ? `${probe.other} older on the card, left out` : null,
+        probe.solo ? `${probe.solo} solo` : null,
+        probe.convo ? `${probe.convo} conversation` : null
+      ].filter(Boolean).join(' · ')
+        : `${scan.takes} take${scan.takes === 1 ? '' : 's'}`;
   const found = scan ? [
     ...[1, 2, 3, 4].filter((n) => cams.includes(n) || atem.includes(n)).map((n) => [
       `Camera ${n}`,
@@ -180,17 +222,17 @@ function CtNewShoot({ project, runFolder, onChooseRunFolder, onAdd, onBack, onMu
       cams.includes(n) ? 'Card' : 'ATEM only', cams.includes(n) ? 'ok' : 'info']),
     ['Slate', scan.cameras[6] || atem.includes(6) ? 'ATEM Camera 6' : 'No Camera 6 · LPOS slate log only', scan.cameras[6] || atem.includes(6) ? 'Found' : 'Missing',
       scan.cameras[6] || atem.includes(6) ? 'ok' : 'warn'],
-    ['Mixer', scan.takes ? `${scan.takes} take${scan.takes === 1 ? '' : 's'}${scan.channels.length ? ` · channels ${scan.channels.join(', ')}` : ''}` : 'No mixer takes',
-      scan.takes ? 'Found' : 'None', scan.takes ? 'ok' : 'warn'],
+    ['Mixer', mixerLine, scan.takes ? 'Found' : 'None', scan.takes ? 'ok' : 'warn'],
     ...(scan.copying ? [['Copying', `${scan.copying} file${scan.copying === 1 ? '' : 's'} still copying`, 'Wait', 'warn']] : [])
   ] : [];
   // speaker rows → the run's roles: mixer channel → the camera on that person
-  const roles = usual ? {} : Object.fromEntries(speakers.filter((s) => s.track && s.track !== 'none').map((s) => [s.track, s.cam]));
+  const roles = usual || !hasConvo ? {} : Object.fromEntries(speakers.filter((s) => s.track && s.track !== 'none').map((s) => [s.track, s.cam]));
   const ready = Boolean(scan && label && project && runFolder);
+  const soloTracks = known ? [...new Set(probe.takes.filter((t) => t.kind === 'solo' && (t.timecode || probe.other === 0)).flatMap((t) => t.live))].sort((a, b) => a - b) : [];
   return (
     <div className="cts-page cts-narrow">
       <div className="cts-head">
-        <button type="button" className="btn small ghost" onClick={onBack}>← Shoots</button>
+        <CtsIconButton icon="back" label="Shoots" onClick={onBack} />
         <h2 className="section-title">New cut-through</h2>
       </div>
 
@@ -201,6 +243,11 @@ function CtNewShoot({ project, runFolder, onChooseRunFolder, onAdd, onBack, onMu
           <button type="button" className="cts-choice-btn" onClick={onMulticam}>A multicam in Resolve</button>
         </div>
         {folder && <code className="cts-path" title={folder}>{folder}</code>}
+        {scan && (
+          <label className="cts-field">Shoot name
+            <input className="settings-input" type="text" value={label} onChange={(e) => setLabel(e.target.value)} />
+          </label>
+        )}
         {error && <div className="notice error">{error}</div>}
       </section>
 
@@ -217,68 +264,86 @@ function CtNewShoot({ project, runFolder, onChooseRunFolder, onAdd, onBack, onMu
             ))}
           </section>
 
-          <section className="panel cts-section">
-            <h3 className="cts-h">3 · Audio</h3>
-            <div className="cts-line">
-              <span className="cts-line-what">Speakers</span>
-              <span className="cts-line-detail">{speakers.map((s, k) => `${k + 1}: ${s.track === 'none' ? 'no track' : `track ${s.track}`}, ${s.cam}`).join(' · ')}</span>
-              {usual && <span className="cts-tag is-ok">Usual setup</span>}
-              <button type="button" className="btn small ghost" onClick={() => setSpeakersOpen(!speakersOpen)}>{speakersOpen ? 'Done' : 'Change'}</button>
-            </div>
-            {speakersOpen && (
-              <div className="cts-speakers">
-                {speakers.map((s, k) => (
-                  <div key={k} className="cts-speaker">
-                    <span className="cts-line-what">Speaker {k + 1}</span>
-                    <label className="cts-mini">Track
-                      <select value={s.track} onChange={(e) => setSpeakers(speakers.map((x, j) => (j === k ? { ...x, track: e.target.value } : x)))}>
-                        {[...new Set([s.track, ...scan.channels.map(String), '4', '5', '6'])].filter((t) => t !== 'none' && t !== String(ltc)).map((t) => <option key={t} value={t}>{t}</option>)}
-                        <option value="none">None</option>
-                      </select>
-                    </label>
-                    <label className="cts-mini">Camera
-                      <select value={s.cam} onChange={(e) => setSpeakers(speakers.map((x, j) => (j === k ? { ...x, cam: e.target.value } : x)))}>
-                        {[1, 2, 3, 4].map((n) => <option key={n} value={`Camera ${n}`}>{n}</option>)}
-                      </select>
-                    </label>
+          {scan.takes > 0 && (
+            <section className="panel cts-section">
+              <h3 className="cts-h">3 · Audio</h3>
+              {hasSolo && known && (
+                <div className="cts-line">
+                  <span className="cts-line-what">Solo</span>
+                  <span className="cts-line-detail">Camera 1{soloTracks.length ? ` · mic on track ${soloTracks.join(' or ')}` : ''}</span>
+                </div>
+              )}
+              {hasConvo && (
+                <>
+                  <div className="cts-line">
+                    <span className="cts-line-what">Speakers</span>
+                    <span className="cts-line-detail">{speakers.map((s, k) => `${k + 1}: ${s.track === 'none' ? 'no track' : `track ${s.track}`}, ${s.cam}`).join(' · ')}</span>
+                    {usual && <span className="cts-tag is-ok">Usual setup</span>}
+                    <button type="button" className="btn small ghost" onClick={() => setSpeakersOpen(!speakersOpen)}>{speakersOpen ? 'Done' : 'Change'}</button>
                   </div>
-                ))}
+                  {speakersOpen && (
+                    <div className="cts-speakers">
+                      {speakers.map((s, k) => (
+                        <div key={k} className="cts-speaker">
+                          <span className="cts-line-what">Speaker {k + 1}</span>
+                          <label className="cts-mini">Track
+                            <select className="settings-input cts-input-sm" value={s.track}
+                              onChange={(e) => setSpeakers(speakers.map((x, j) => (j === k ? { ...x, track: e.target.value } : x)))}>
+                              {[...new Set([s.track, ...scan.channels.map(String), '4', '5', '6'])].filter((t) => t !== 'none' && t !== String(ltc)).map((t) => <option key={t} value={t}>{t}</option>)}
+                              <option value="none">None</option>
+                            </select>
+                          </label>
+                          <label className="cts-mini">Camera
+                            <select className="settings-input cts-input-sm" value={s.cam}
+                              onChange={(e) => setSpeakers(speakers.map((x, j) => (j === k ? { ...x, cam: e.target.value } : x)))}>
+                              {[1, 2, 3, 4].map((n) => <option key={n} value={`Camera ${n}`}>{n}</option>)}
+                            </select>
+                          </label>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+              <div className="cts-line">
+                <span className="cts-line-what">Timecode</span>
+                <span className="cts-line-detail">Track {ltc}{Number(shift) ? ` · mics moved ${shift} frame${Math.abs(Number(shift)) === 1 ? '' : 's'}` : ''}</span>
+                <button type="button" className="btn small ghost" onClick={() => setMoreOpen(!moreOpen)}>{moreOpen ? 'Done' : 'Change'}</button>
+              </div>
+              {moreOpen && (
                 <div className="cts-speaker">
-                  <span className="cts-line-what">Timecode</span>
                   <label className="cts-mini">Track
-                    <select value={ltc} onChange={(e) => setLtc(Number(e.target.value))}>
+                    <select className="settings-input cts-input-sm" value={ltc} onChange={(e) => setLtc(Number(e.target.value))}>
                       {[...new Set([ltc, ...scan.channels])].map((c) => <option key={c} value={c}>{c}</option>)}
                     </select>
                   </label>
                   <label className="cts-mini">Mic delay (frames)
-                    <input type="number" value={shift} onChange={(e) => setShift(e.target.value)} />
+                    <input className="settings-input cts-input-sm" type="number" value={shift} onChange={(e) => setShift(e.target.value)} />
                   </label>
                 </div>
-              </div>
-            )}
-          </section>
+              )}
+            </section>
+          )}
 
           <section className="panel cts-section">
-            <h3 className="cts-h">4 · How to cut it</h3>
+            <h3 className="cts-h">{scan.takes > 0 ? '4' : '3'} · How to cut it</h3>
             <div className="cts-two">
-              <label className="cts-field">Name
-                <input type="text" value={label} onChange={(e) => setLabel(e.target.value)} />
-              </label>
-              <label className="cts-field">Delivery
-                <select value={delivery} onChange={(e) => setDelivery(e.target.value)}>
-                  <option value="">Per video (from the slate)</option>
-                  {CT_DELIVERY.map(([k, t]) => <option key={k} value={k}>{t}</option>)}
-                </select>
-              </label>
+              {hasSolo && (
+                <label className="cts-field">Solo delivery
+                  <select className="settings-input" value={delivery} onChange={(e) => setDelivery(e.target.value)}>
+                    {CT_DELIVERY.filter(([k]) => k !== 'convo').map(([k, t]) => <option key={k} value={k}>{t}</option>)}
+                  </select>
+                </label>
+              )}
               <label className="cts-field">Start
-                <select value={start} onChange={(e) => setStart(e.target.value)}>
+                <select className="settings-input" value={start} onChange={(e) => setStart(e.target.value)}>
                   <option value="now">Now, the footage is in</option>
                   <option value="ingest">When copying stops</option>
                 </select>
               </label>
             </div>
             <label className="cts-field">Direction (optional)
-              <textarea rows={2} value={direction} onChange={(e) => setDirection(e.target.value)} />
+              <textarea className="settings-input" rows={2} value={direction} onChange={(e) => setDirection(e.target.value)} />
             </label>
           </section>
         </>
@@ -290,8 +355,8 @@ function CtNewShoot({ project, runFolder, onChooseRunFolder, onAdd, onBack, onMu
           {!project ? 'Open the Resolve project this shoot is built into' : !runFolder ? 'No run folder for this project' : `Into ${project}`}
         </span>
         {project && !runFolder && <button type="button" className="btn ghost" onClick={onChooseRunFolder}>Choose run folder</button>}
-        <button type="button" className="btn primary" disabled={!ready}
-          onClick={() => onAdd({ folder, label, project, roles, ltcChannel: ltc, shiftFrames: Number(shift) || 0, delivery, direction,
+        <button type="button" className="btn primary" disabled={!ready || probing}
+          onClick={() => onAdd({ folder, label, project, roles, ltcChannel: ltc, shiftFrames: Number(shift) || 0, delivery: hasSolo ? delivery : '', direction,
             waitForIngest: start === 'ingest' })}>Start</button>
       </div>
     </div>
@@ -348,15 +413,15 @@ function CtShoot({ it, ct, headless, buildAll, project, busy, error, onBack, onR
   return (
     <div className="cts-page">
       <div className="cts-head">
-        <button type="button" className="btn small ghost" onClick={onBack}>← Shoots</button>
+        <CtsIconButton icon="back" label="Shoots" onClick={onBack} />
         <h2 className="section-title cts-grow" title={it.folder}>{it.label}</h2>
         <span className={`cts-pill is-${tone}`}>{pill}</span>
-        {running && <button type="button" className="btn ghost" onClick={onStop}>Stop</button>}
+        {running && <CtsIconButton icon="stop" label="Stop" onClick={onStop} />}
         {!running && ['failed', 'stopped', 'queued', 'waiting'].includes(it.status) && (
-          <button type="button" className="btn ghost" disabled={busy} onClick={onRun}>Run again</button>
+          <CtsIconButton icon="play" label="Run again" disabled={busy} onClick={onRun} />
         )}
         {!running && !buildAll && (
-          <button type="button" className="btn ghost" disabled={busy || !here} title={here ? undefined : `Open ${it.project} in Resolve`} onClick={onStepByStep}>Step by step</button>
+          <CtsIconButton icon="steps" label={here ? 'Step by step' : `Step by step: open ${it.project} in Resolve first`} disabled={busy || !here} onClick={onStepByStep} />
         )}
         {it.status === 'approve' && r.estimate != null && (
           <button type="button" className="btn primary" disabled={busy} onClick={onApprove}>Approve {ctMoney(r.estimate)}</button>
@@ -459,7 +524,7 @@ function CtShoot({ it, ct, headless, buildAll, project, busy, error, onBack, onR
 
       <div className="cts-foot">
         <span className="dim cts-grow cts-where" title={it.folder}>{it.project} · {it.folder}</span>
-        {!running && !buildAll && <button type="button" className="btn small ghost" onClick={onRemove}>Remove from the list</button>}
+        {!running && !buildAll && <CtsIconButton icon="trash" label="Remove from the list" onClick={onRemove} />}
       </div>
     </div>
   );

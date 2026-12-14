@@ -3058,6 +3058,17 @@ function createCutThrough(opts) {
     },
     headlessWhenIdle: () => headless.whenIdle(),
     scanFolder: ({ folder } = {}) => scanFolder(String(folder || '')),
+    // the mixer takes' tracks (solo / conversation), read off the main thread: NAS reads take seconds
+    probeAudio: ({ folder } = {}) => new Promise((resolve, reject) => {
+      const { Worker } = require('worker_threads');
+      const w = new Worker(`const { parentPort, workerData } = require('worker_threads');
+        const { probeTakes } = require(workerData.mod);
+        try { parentPort.postMessage({ ok: true, data: probeTakes(workerData.folder) }); } catch (e) { parentPort.postMessage({ ok: false, error: e.message }); }`,
+      { eval: true, workerData: { mod: path.join(__dirname, 'cut_through_headless.js'), folder: String(folder || '') } });
+      w.once('message', (m) => { w.terminate(); if (m.ok) resolve(m.data); else reject(new Error(m.error)); });
+      // a worker that can't load the module (packaged app): read it here instead
+      w.once('error', () => { try { resolve(require('./cut_through_headless').probeTakes(String(folder || ''))); } catch (e) { reject(e); } });
+    }),
     listMulticams,
     select: notWhileQueued(select),
     onProject,

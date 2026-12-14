@@ -3876,6 +3876,7 @@ app.whenReady().then(() => {
   ipcMain.handle('cut-through:headless-add', ctCall((a) => cutThrough.headlessAdd(a)));
   ipcMain.handle('cut-through:headless-remove', ctCall((a) => cutThrough.headlessRemove(a)));
   ipcMain.handle('cut-through:headless-run', ctCall(() => cutThrough.headlessRun()));
+  ipcMain.handle('cut-through:probe-audio', ctCall((a) => cutThrough.probeAudio(a)));
   ipcMain.handle('cut-through:headless-from-ingest', ctCall((a) => cutThrough.headlessFromIngest(a)));
   ipcMain.handle('cut-through:headless-build-all', ctCall((a) => cutThrough.headlessBuildAll(a)));
   ipcMain.handle('cut-through:headless-approve', ctCall((a) => cutThrough.headlessApprove(a)));

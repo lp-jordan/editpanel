@@ -1440,7 +1440,7 @@ function CutThroughPage({ connected }) {
   return (
     <div className="page-stack ct-page">
       <div className="ct-head">
-        <button type="button" className="btn small ghost" onClick={() => setView('shoots')}>← Shoots</button>
+        <CtsIconButton icon="back" label="Shoots" onClick={() => setView('shoots')} />
         <h2 className="section-title">Cut-through</h2>
         <span className="tag ct-beta">Beta</span>
         {ct.project && <span className="dim ct-project">{ct.project}</span>}
