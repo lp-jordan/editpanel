@@ -1411,7 +1411,7 @@ function CutThroughPage({ connected }) {
         ) : shootIt ? (
           <CtShoot it={shootIt} ct={ct} headless={headless} buildAll={ct.buildAll || null} project={ct.project} busy={hBusy} error={errors.overnight} now={now}
             onBack={() => setView('shoots')}
-            onRun={() => call('overnight', () => api.headlessRun())}
+            onRun={() => call('overnight', () => api.headlessRun(shootIt.label))}
             onStop={() => call('overnight', () => api.headlessStop())}
             onApprove={() => call('overnight', () => api.headlessApprove({ label: shootIt.label }))}
             onBuild={() => call('overnight', () => api.headlessBuildAll({ labels: [shootIt.label] }))}

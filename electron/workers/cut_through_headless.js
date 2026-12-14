@@ -289,7 +289,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
     const day = mtime(f.day);
     if (phase === 'wait') return Boolean(day) || Boolean(it.done && it.done.wait);
     // a day file from before the punch-in angle (1.2.244) is made again: its plans cut to the wrong close-up
-    if (phase === 'prep') return Boolean(day) && (readDay(f.day) || {}).punch !== undefined;
+    if (phase === 'prep') return Boolean(day) && !it.force && (readDay(f.day) || {}).punch !== undefined;
     const words = mtime(f.words);
     if (phase === 'transcribe') return Boolean(day && words && words >= day);
     const vids = mtime(f.videos);
@@ -425,6 +425,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
       const before = snap.files && snap.files.day ? readDay(snap.files.day) : null;
       snap = await eng.runPrep({});
       if (snap.steps.prep.status === 'done') keepTranscript(snap.files, before);
+      it.force = false;
       if (snap.steps.prep.status !== 'done') throw new Error(snap.steps.prep.error || `Prep ${snap.steps.prep.status}`);
       const mixer = (snap.day && snap.day.mixer) || {};
       it.result = { ...(it.result || {}), skips: (mixer.takes || []).reduce((n, t) => n + ((t.skips || []).length), 0),
@@ -520,7 +521,9 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
   }
 
   let runPromise = null;
-  function run() {
+  /** label: Run again on one shoot — it starts over from Prep (Transcribe, Find videos and plans are
+   *  kept unless what they were made from changed). */
+  function run({ label } = {}) {
     guardIdle();
     if (!q.items.length) throw new Error('Add a shoot folder first');
     if (eng.busy()) throw new Error(`${eng.busy()} is still running`);
@@ -528,7 +531,8 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
     stopping = false;
     q.error = null;
     q.endedAt = null;
-    q.items = q.items.map((it) => (['ready', 'approve', 'planning'].includes(it.status) && !outdated(it) ? it : { ...it, status: 'queued', phase: null, error: null }));
+    q.items = q.items.map((it) => (it.label === label && !it.built ? { ...it, status: 'queued', phase: null, error: null, force: true }
+      : ['ready', 'approve', 'planning'].includes(it.status) && !outdated(it) ? it : { ...it, status: 'queued', phase: null, error: null }));
     eng.holdProject(true);
     changed();
     runPromise = loop();

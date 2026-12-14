@@ -503,7 +503,7 @@ function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack
         <h2 className="section-title cts-grow" title={it.folder}>{it.label}</h2>
         <span className={`cts-pill is-${tone}`}>{pill}</span>
         {running && <CtsIconButton icon="stop" label="Stop" onClick={onStop} />}
-        {!running && ['failed', 'stopped', 'queued', 'waiting'].includes(it.status) && (
+        {!running && !buildAll && (['failed', 'stopped', 'queued', 'waiting'].includes(it.status) || (['ready', 'approve'].includes(it.status) && !built)) && (
           <CtsIconButton icon="play" label="Run again" disabled={busy} onClick={onRun} />
         )}
         {!running && !buildAll && (

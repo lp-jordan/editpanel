@@ -3102,7 +3102,7 @@ function createCutThrough(opts) {
     queueWhenIdle: () => queue.whenIdle(),
     headlessAdd: (a) => { headless.add(a); return snapshot(); },
     headlessRemove: (a) => { headless.remove(a); return snapshot(); },
-    headlessRun: () => { headless.run(); return snapshot(); },
+    headlessRun: ({ label } = {}) => { headless.run({ label }); return snapshot(); },
     headlessStop: () => { headless.stop(); return snapshot(); },
     headlessApprove: (a) => { headless.approve(a); return snapshot(); },
     headlessBuildAll: (a) => { startBuildAll(a); return snapshot(); },

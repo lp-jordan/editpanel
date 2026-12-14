@@ -120,6 +120,13 @@ for (const [rel, bytes] of [['CAM 1/A001.MXF', 10], ['CAM 2/B001.MP4', 10], ['CA
   await h.whenIdle();
   assert.deepStrictEqual(calls.filter((c) => ['prep', 'transcribe', 'videos'].includes(c[0])).map((c) => c[0]), ['prep', 'videos'], JSON.stringify(calls));
   console.log('✓ run again: a day file from before the punch-in is made again, transcript kept');
+  // Run again on one ready shoot: it starts over from Prep, the transcript kept
+  calls.length = 0;
+  h.run({ label: prefs.cutThrough.headless.items[0].label });
+  await h.whenIdle();
+  assert.deepStrictEqual(calls.filter((c) => ['prep', 'transcribe', 'videos'].includes(c[0])).map((c) => c[0]), ['prep', 'videos'], JSON.stringify(calls));
+  assert.ok(!prefs.cutThrough.headless.items[0].force, 'force cleared');
+  console.log('✓ run again on one ready shoot: from Prep, transcript kept');
   fs.rmSync(f.day);
   eng.runPrep = async () => snap({ steps: { prep: { status: 'failed', error: 'No timecoded camera clips' } } });
   prefs.cutThrough.headless.items[0].status = 'queued';
