@@ -5594,3 +5594,10 @@ button.status-bar-chip-btn:disabled {
 .cts-input-sm { width: auto; min-width: 64px; padding: 6px 10px; font-size: 0.84rem; }
 .cts-field .settings-input { font-size: 0.9rem; }
 .cts-field textarea.settings-input { resize: vertical; font-family: inherit; }
+.cts-note-group { display: flex; flex-direction: column; gap: 4px; }
+.cts-note-topic, .cts-note-more { display: flex; align-items: center; gap: 6px; padding: 6px 0 2px; border: 0; background: none; color: var(--text-strong);
+  font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.cts-note-more { padding: 0; font-weight: 400; color: var(--text-muted); }
+.cts-chev { display: inline-block; width: 10px; transition: transform 140ms ease; }
+.cts-chev.is-open { transform: rotate(90deg); }
+.cts-note-items { display: flex; flex-direction: column; gap: 3px; padding: 6px 0 2px 16px; font-size: 0.82rem; color: var(--text-muted); }

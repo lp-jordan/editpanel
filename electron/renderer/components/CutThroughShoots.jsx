@@ -84,6 +84,58 @@ function CtsBars({ stages, pct }) {
   );
 }
 
+/** "Worth a look" in topics; lines that differ only by clip / take / number fold into one. */
+const CTS_NOTE_TOPICS = [
+  ['Slate and videos', /slate|recording|video|no-code|J-?code|couldn't be planned/i],
+  ['Mixer and sound', /^Take |mixer|A1|sound|track|\bch\b/i],
+  ['Cameras', /camera|cam\b|card|ATEM|timecode|picture|clip|input|\.(mp4|mov|mxf)/i],
+  ['Other', /./]
+];
+function ctsNoteGroups(notes) {
+  const topics = CTS_NOTE_TOPICS.map(([name]) => ({ name, rows: [], n: 0 }));
+  for (const note of notes) {
+    const t = topics[CTS_NOTE_TOPICS.findIndex(([, re]) => re.test(note))];
+    // the same note for many clips: drop the leading path / take, blur the numbers
+    const tail = note.replace(/^(Take \S+|[^:]*[\\/][^:]*):\s*/, '');
+    const key = tail.replace(/[+-]?\d+(\.\d+)?/g, '#');
+    const row = t.rows.find((x) => x.key === key && tail !== note);
+    if (row) { row.items.push(note); if (row.tail !== tail) row.tail = key.replace(/#/g, '…'); } else t.rows.push({ key, tail, items: [note] });
+    t.n += 1;
+  }
+  return topics.filter((t) => t.n);
+}
+
+function CtsNotes({ notes }) {
+  const groups = ctsNoteGroups(notes);
+  const [open, setOpen] = React.useState({});
+  const toggle = (k) => setOpen({ ...open, [k]: !open[k] });
+  return (
+    <section className="panel cts-notes">
+      <h3 className="cts-h">Worth a look · {notes.length}</h3>
+      {groups.map((g) => {
+        const shut = open[g.name] == null ? g.n > 5 : !open[g.name];
+        return (
+          <div key={g.name} className="cts-note-group">
+            <button type="button" className="cts-note-topic" aria-expanded={!shut} onClick={() => setOpen({ ...open, [g.name]: shut })}>
+              <span className={`cts-chev${shut ? '' : ' is-open'}`}>›</span>{g.name}<span className="dim"> · {g.n}</span>
+            </button>
+            {!shut && g.rows.map((r) => (r.items.length < 3
+              ? r.items.map((n, k) => <div key={r.key + k} className="cts-note">{n}</div>)
+              : (
+                <div key={r.key} className="cts-note">
+                  <button type="button" className="cts-note-more" aria-expanded={Boolean(open[r.key])} onClick={() => toggle(r.key)}>
+                    <span className={`cts-chev${open[r.key] ? ' is-open' : ''}`}>›</span>{r.items.length} × {r.tail}
+                  </button>
+                  {open[r.key] && <div className="cts-note-items">{r.items.map((n, k) => <div key={k}>{n}</div>)}</div>}
+                </div>
+              ))).flat()}
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
 /** The engine step behind a shoot's live stage (Footage / Sync = Prep; Build = Build all), or null. */
 function ctsLiveStep(it, ct, headless, buildAll) {
   const cur = headless && headless.current;
@@ -498,12 +550,7 @@ function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack
         </div>
       )}
 
-      {notes.length > 0 && (
-        <section className="panel cts-notes">
-          <h3 className="cts-h">Worth a look</h3>
-          {notes.map((n, k) => <div key={k} className="cts-note">{n}</div>)}
-        </section>
-      )}
+      {notes.length > 0 && <CtsNotes notes={notes} />}
 
       {/* Review: built */}
       {built && (
