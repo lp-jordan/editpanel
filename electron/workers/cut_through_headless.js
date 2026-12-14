@@ -199,13 +199,13 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
       snap = await eng.runTranscribe({});
       if (snap.steps.transcribe.status !== 'done') throw new Error(snap.steps.transcribe.error || `Transcribe ${snap.steps.transcribe.status}`);
     } else if (phase === 'videos') {
-      // never stops here for the slate: no LPOS, or a slate that can't be read, splits by recordings
-      const notes = [...((it.result && it.result.notes) || [])].filter((x) => !/^Slate log not read|no slate code/.test(x));
+      // the one stop before Plan (Jordan 2026-12-14): a slate that can't be read would leave every video to
+      // rename by hand — better to connect LPOS and Run again (Prep and Transcribe are kept)
+      const notes = [...((it.result && it.result.notes) || [])].filter((x) => !/no slate code/.test(x));
       try {
         snap = snap.slateAngle ? await eng.readSlate({ useClaude: false }) : await eng.findVideos({});
       } catch (err) {
-        notes.push(`Slate log not read (${(err && err.message) || err}): split by recordings`);
-        snap = await eng.findVideos({ noSlate: true });
+        throw new Error(`Slate log not read (${(err && err.message) || err}): connect LPOS, then Run again — Prep and Transcribe are kept`);
       }
       const list = (snap.videos && snap.videos.videos) || [];
       if (!list.length) throw new Error('No videos found');
