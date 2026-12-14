@@ -556,7 +556,28 @@ def build_day(st: Dict[str, str]) -> dict:
     def sec(frames) -> float:
         return float(Fraction(frames) * fd)
 
-    angles = [f"Camera {n}" for n in sorted({c["cam"] for c in clips})]
+    # the solo close-up is Camera 1's 4K punched in (Jordan 2026-12-14): a solo-only shoot gets it on
+    # angle 2 (a Camera 2 card, usually the side camera, moves to the first free angle); a shoot with
+    # conversations too keeps its real Camera 2 and gets the punch-in on a spare angle for the solos
+    convo = any(len(r[3]) >= 2 for r in readings)
+    solo = any(len(r[3]) == 1 for r in readings) or not readings
+    punch, moved = None, None
+    zoom = float(st.get("PUNCH_ZOOM") or 1.9)
+    if st.get("PUNCH", "1") != "0" and solo and any(c["cam"] == 1 for c in clips):
+        used = {c["cam"] for c in clips}
+        if not convo:
+            if 2 in used:
+                moved = next(n for n in (3, 5, 7, 8, 9) if n not in used)
+                clips = [{**c, "cam": moved, "card_cam": 2} if c["cam"] == 2 else c for c in clips]
+                if a1_angle == "Camera 2":
+                    a1_angle = f"Camera {moved}"
+            punch = {"angle": "Camera 2", "of": "Camera 1", "zoom": zoom}
+        else:
+            punch = {"angle": f"Camera {next(n for n in (5, 7, 8, 9) if n not in used)}", "of": "Camera 1", "zoom": zoom}
+        notes.append(f"Close-up: Camera 1 punched in on {punch['angle']} ({zoom:g}×, centred) — reframe it in the multicam"
+                     + (f"; the Camera 2 card is Camera {moved}" if moved else ""))
+
+    angles = [f"Camera {n}" for n in sorted({c["cam"] for c in clips} | ({int(punch["angle"].split()[-1])} if punch else set()))]
     pics, cams, pictures, length = [], [], [], 0
     for c in sorted(clips, key=lambda c: (c["cam"], c["in_f"])):
         a, b = c["in_f"] - origin, c["in_f"] - origin + c["frames"]
@@ -565,7 +586,11 @@ def build_day(st: Dict[str, str]) -> dict:
                 "from_sec": sec(a), "to_sec": sec(b), "start_tc": _c.frames_to_tc(c["in_f"], fps, drop)}
         if c["tc_fixed"]:
             item["file_tc"] = c["tc"]               # what the file says; the morning Build sets start_tc
+        if c.get("card_cam"):
+            item["card_cam"] = c["card_cam"]        # its card's camera number (the footage bin keeps it)
         pics.append(item)
+        if punch and c["cam"] == 1:
+            pics.append({**item, "angle": punch["angle"], "punch": True})   # Build adds this angle to the multicam
         if c["cam"] != 6:
             pictures.append((Fraction(a) * fd, Fraction(b) * fd))
         if c["audio"]:
@@ -613,7 +638,7 @@ def build_day(st: Dict[str, str]) -> dict:
            "start_tc": _c.frames_to_tc(origin, fps, drop), "mixer": mixer,
            "atem": [{"input": c["cam"], "path": c["path"], "name": c["name"]} for c in aside],
            "picture_check": check and {k: v for k, v in check.items() if k != "atem_used"},
-           "notes": notes, "a1_angle": a1_angle}
+           "notes": notes, "a1_angle": a1_angle, "punch": punch}
     # the day's audio, as prepare_multicam.pick_audio: mic WAVs, else Camera 1's own sound
     day["camera_audio_angles"] = sorted({c["angle"] for c in cams}, key=lambda a: (len(a), a))
     day["audio_source"], day["wav_mics"] = "wav", len(mics)

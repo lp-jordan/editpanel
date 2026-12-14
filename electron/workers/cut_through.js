@@ -582,6 +582,12 @@ function createCutThrough(opts) {
     const base = defaultAngleRoles(angles);
     const out = {};
     for (const a of angles) out[a] = ANGLE_ROLES.includes(saved[a]) ? saved[a] : base[a];
+    // a folder run's solo close-up is Camera 1 punched in (Prep's day.punch): it is THE close-up
+    const punch = s.day && s.day.punch && s.day.punch.angle;
+    if (punch && angles.includes(punch)) {
+      for (const a of angles) if (out[a] === 'closeup') out[a] = a === 'Camera 2' ? 'side' : 'other';
+      out[punch] = 'closeup';
+    }
     return out;
   }
 

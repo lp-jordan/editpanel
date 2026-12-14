@@ -34,6 +34,7 @@ import math
 import os
 import re
 import sys
+import uuid
 import xml.etree.ElementTree as ET
 from fractions import Fraction
 from urllib.parse import unquote
@@ -134,6 +135,7 @@ LAST_MIC_PIECES = []                   # mic WAV pieces for the import to append
 # headless (prepare_folder.py): the mixer's mic pieces from the day file, for a multicam the morning
 # Build made from the cameras alone (no WAVs inside it). Build sets it; [] / None = read the multicam.
 DAY_MICS = None
+DAY_PUNCH = None                       # headless: {angle, of, zoom} — the solo close-up, Camera 1 punched in
 DAY_A1 = None                          # headless: the angle carrying the stereo mix (the ATEM's sound on the slate angle)
 
 
@@ -166,6 +168,50 @@ def promote_camera_sound(resources: str):
         promoted[a.get("id")] = {a.get("id")}
         print(f"  camera sound without its picture: {a.get('name')} made a full asset (format of {twin.get('name')})")
     return resources, promoted
+
+
+PUNCH_BEFORE = ("note", "conform-rate", "timeMap", "adjust-crop", "adjust-corners", "adjust-conform")
+
+
+def add_punch_angle(resources: str, mc_name: str, punch: dict) -> str:
+    """The solo close-up as its own multicam angle: Camera 1's clips again, zoomed in (centred; Jordan
+    reframes it), so the imported copy of the multicam carries it (Jordan 2026-12-14: angle 2 = the
+    A cam's 4K punched in). Nothing changes when the multicam already has the angle (Round 2's export)."""
+    if not punch:
+        return resources
+    m = re.search(r'(<media [^>]*name=%s[^>]*>\s*<multicam [^>]*>)(.*?)(</multicam>)' % re.escape(quoteattr(mc_name)), resources, re.S)
+    if not m:
+        return resources
+    body = m.group(2)
+    names = re.findall(r'<mc-angle [^>]*name="([^"]+)"', body)
+    if punch["angle"] in names:
+        return resources
+    src = re.search(r'<mc-angle [^>]*name=%s[^>]*>.*?</mc-angle>' % re.escape(quoteattr(punch["of"])), body, re.S)
+    if not src:
+        raise SystemExit(f"the multicam has no {punch['of']} angle to punch into")
+    angle = ET.fromstring(src.group(0))
+    angle.set("name", punch["angle"])
+    angle.set("angleID", uuid.uuid4().hex)
+    z = f"{float(punch.get('zoom') or 1.9):g}"
+    for el in list(angle):
+        if el.tag not in ("asset-clip", "clip", "ref-clip", "video") or el.get("srcEnable") == "audio":
+            continue
+        tr = el.find("adjust-transform")
+        if tr is None:
+            tr = ET.Element("adjust-transform")
+            at = 0
+            for k, ch in enumerate(list(el)):
+                if ch.tag in PUNCH_BEFORE:
+                    at = k + 1
+            el.insert(at, tr)
+        tr.set("scale", f"{z} {z}")
+        tr.set("position", tr.get("position") or "0 0")
+    new = ET.tostring(angle, encoding="unicode")
+    num = lambda n: int(re.sub(r"\D", "", n) or 0)
+    after = next((a for a in re.finditer(r'<mc-angle [^>]*name="([^"]+)"', body) if num(a.group(1)) > num(punch["angle"])), None)
+    body = body[:after.start()] + new + body[after.start():] if after else body + new
+    print(f"  {punch['angle']}: {punch['of']} punched in {z}× (the solo close-up; reframe it in the multicam)")
+    return resources[:m.start(2)] + body + resources[m.end(2):]
 
 
 def camera_audio_refs(resources: str) -> dict:
@@ -409,6 +455,9 @@ def main(argv=None) -> list:
         print(f"  {atem_angle} audio on A1 from the multicam (keeps it linked in the copy); angles in camera order")
     elif cam_audio:
         raise SystemExit(f"no audio found on {atem_angle!r} — the cut would be silent")
+    # the solo close-up (headless): Camera 1 punched in, added to the multicam before its angle IDs are read
+    for mc in {p["multicam"] for _, p in jobs}:
+        resources = add_punch_angle(resources, mc, DAY_PUNCH)
     # the multicam: its resource id, start timecode and angle IDs by name
     want = {p["multicam"] for _, p in jobs}
     media = next(((attrs(m.group(1)), attrs(m.group(2)))

@@ -96,8 +96,10 @@ def compare(xml: str, mc_name: str, day: dict) -> List[str]:
         out.append(f"starts at {float(tc):.3f}s vs the plans' {day['tc_start_sec']:.3f}s "
                    f"({(float(tc) - day['tc_start_sec']) / float(fd):+.1f} frames)")
     angles = re.findall(r'<mc-angle [^>]*name="([^"]+)"', m.group(2))
-    if sorted(angles) != sorted(day["angles"]):
-        out.append(f"angles {angles} vs the plans' {day['angles']}")
+    punch = (day.get("punch") or {}).get("angle")
+    want = [a for a in day["angles"] if a != punch or punch in angles]     # Build adds the punch-in angle
+    if sorted(angles) != sorted(want):
+        out.append(f"angles {angles} vs the plans' {want}")
     length = Fraction(0)
     for ang in re.findall(r"<mc-angle [^>]*>(.*?)</mc-angle>", m.group(2), re.S):
         for o, d in re.findall(r'<[a-z-]+ [^>]*?offset="([^"]+)"[^>]*?duration="([^"]+)"', ang):
@@ -143,7 +145,9 @@ def main() -> None:
             in_pool.setdefault(fp, c)
     groups = {}
     for p in day["picture_clips"]:
-        groups.setdefault((f"CAM {_c.cam_no(p['angle'])}",), []).append(p["path"])
+        if p.get("punch"):
+            continue                                 # Camera 1's own files again: Build adds the punch-in angle
+        groups.setdefault((f"CAM {p.get('card_cam') or _c.cam_no(p['angle'])}",), []).append(p["path"])
     for m in day["mics"]:
         if not m.get("camera"):
             groups.setdefault(("AUDIO", m.get("take") or "mixer"), []).append(m["path"])
@@ -177,6 +181,8 @@ def main() -> None:
         phase("Making the multicam")
         cams = []
         for p in day["picture_clips"]:
+            if p.get("punch"):
+                continue
             c = in_pool.get(norm(p["path"]))
             n = _c.cam_no(p["angle"])
             if c is None:

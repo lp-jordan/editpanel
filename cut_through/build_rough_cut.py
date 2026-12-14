@@ -220,6 +220,9 @@ def main() -> None:
     spec.loader.exec_module(mk)
     mk.DAY_MICS = day_mics
     mk.DAY_A1 = day_a1
+    punch_day = DAY_FILE or os.path.join(OUT_DIR, f"day_{LABEL}.json")
+    mk.DAY_PUNCH = (json.load(open(punch_day, encoding="utf-8")).get("punch")
+                    if os.path.isfile(punch_day) else None)      # the solo close-up: Camera 1 punched in (folder runs)
     out = os.path.join(OUT_DIR, f"{LABEL}_joined.fcpxml")
     plan_args = [f"{p}:{n}" for p, n in videos]
     args = [src, out, *(f"{k}={v}" for k, v in MICS.items()), f"joined={joined}", *plan_args]
