@@ -384,7 +384,13 @@ function createCutThrough(opts) {
       removals: path.join(dir, `removals_${tag}.json`), claudeEdit: path.join(dir, `claude_edit_${tag}.json`) };
   }
 
+  /** The multicam's angle layout the plans are cut for (a new layout, e.g. the punch-in angle, re-plans). */
+  function layoutKey() {
+    return s.day ? JSON.stringify([s.day.angles || [], s.day.punch || null]) : null;
+  }
+
   function writeVideos(m) {
+    if (m && !m.layout) m = { ...m, layout: layoutKey() };
     fs.mkdirSync(files().dir, { recursive: true });
     fs.writeFileSync(files().videos, JSON.stringify(m, null, 1), 'utf8');
     forgetDisk();
@@ -2148,6 +2154,8 @@ function createCutThrough(opts) {
     const found = videosLib.findVideos({ day: s.day, words, notes, offsetSec: used, label: s.label, firstCode: first, reads, joins, marks, spans });
     const before = (s.videos && s.videos.videos) || [];
     const old = new Map(before.map((v) => [v.id, v]));
+    // plans made before the punch-in angle (no layout saved) or for another layout are made again
+    const sameLayout = !s.videos || (s.videos.layout ? s.videos.layout === layoutKey() : !(s.day && s.day.punch));
     // a video whose range didn't move keeps its id (its plan file is named by it), even when a join
     // earlier in the day renumbered the ones after it
     const byRange = new Map(before.map((v) => [`${v.from}-${v.to}`, v]));
@@ -2165,7 +2173,7 @@ function createCutThrough(opts) {
     }
     const videos = found.map((v) => {
       const o = old.get(v.id);
-      if (!o || o.from !== v.from || o.to !== v.to) return { ...v, plan: { status: 'none' } };
+      if (!o || o.from !== v.from || o.to !== v.to || !sameLayout) return { ...v, plan: { status: 'none' } };
       // a marker's name is typed in Resolve: renaming the marker renames the video
       const kept = { ...v, include: o.include, delivery: o.delivery, name: v.fromMarker ? v.name : o.name, kind: o.kind, talker: o.talker };
       return { ...kept, plan: o.plan && o.plan.status === 'planned' && fs.existsSync(videoFiles(v.id).plan) ? o.plan : { status: 'none' } };
@@ -2447,9 +2455,10 @@ function createCutThrough(opts) {
     const found = (!ms && narrationLib.findSlides({ day: s.day, words, label: s.label, tcLabel })) ||
       narrationLib.findChapters({ day: s.day, words, chapters, label: s.label, tcLabel });
     const old = new Map(((s.videos && s.videos.videos) || []).map((v) => [v.id, v]));
+    const sameLayout = true;
     const videos = found.map((v) => {
       const o = old.get(v.id);
-      if (!o || o.from !== v.from || o.to !== v.to) return { ...v, plan: { status: 'none' } };
+      if (!o || o.from !== v.from || o.to !== v.to || !sameLayout) return { ...v, plan: { status: 'none' } };
       return { ...v, include: o.include, name: o.name,
         plan: o.plan && o.plan.status === 'planned' && fs.existsSync(videoFiles(v.id).plan) ? o.plan : { status: 'none' } };
     });

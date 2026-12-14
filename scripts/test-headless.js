@@ -46,7 +46,7 @@ for (const [rel, bytes] of [['CAM 1/A001.MXF', 10], ['CAM 2/B001.MP4', 10], ['CA
   let batch = null;
   let estimate = 2.5;
   let refreshes = 0;
-  const touch = (p) => { fs.writeFileSync(p, '{}'); const t = new Date(Date.now() + calls.length * 1000); fs.utimesSync(p, t, t); };
+  const touch = (p) => { fs.writeFileSync(p, '{"punch":null}'); const t = new Date(Date.now() + calls.length * 1000); fs.utimesSync(p, t, t); };
   let project = 'ProjA';
   let restored = false;
   const snap = (extra = {}) => ({ files: f, steps: { prep: { status: 'done' }, transcribe: { status: 'done' }, plan: { status: 'done' } },
@@ -113,6 +113,13 @@ for (const [rel, bytes] of [['CAM 1/A001.MXF', 10], ['CAM 2/B001.MP4', 10], ['CA
   await h.whenIdle();
   assert.strictEqual(prefs.cutThrough.headless.items[0].status, 'ready');
   assert.ok(!calls.some((c) => ['prep', 'transcribe', 'videos', 'plan'].includes(c[0])), JSON.stringify(calls));
+  // a planned shoot whose day file predates the punch-in angle: Prep again, the transcript kept, videos + plans again
+  fs.writeFileSync(f.day, '{}');
+  calls.length = 0;
+  h.run();
+  await h.whenIdle();
+  assert.deepStrictEqual(calls.filter((c) => ['prep', 'transcribe', 'videos'].includes(c[0])).map((c) => c[0]), ['prep', 'videos'], JSON.stringify(calls));
+  console.log('✓ run again: a day file from before the punch-in is made again, transcript kept');
   fs.rmSync(f.day);
   eng.runPrep = async () => snap({ steps: { prep: { status: 'failed', error: 'No timecoded camera clips' } } });
   prefs.cutThrough.headless.items[0].status = 'queued';

@@ -269,10 +269,27 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
     return state();
   }
 
+  function readDay(file) {
+    try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+  }
+
+  /** After a re-Prep that kept the same mics, Transcribe and Find videos stay done (their files are
+   *  marked newer); Find videos runs again, and the engine drops plans made for another angle layout. */
+  function keepTranscript(f, before) {
+    const after = readDay(f.day);
+    if (!before || !after || JSON.stringify(before.mics || []) !== JSON.stringify(after.mics || [])) return false;
+    const t = new Date(Math.max(Date.now(), mtime(f.day) || 0) + 1000);
+    if (f.words && fs.existsSync(f.words)) fs.utimesSync(f.words, t, t);
+    const older = new Date(t.getTime() - 2000);      // Find videos runs again (it re-plans a changed layout)
+    if (f.videos && fs.existsSync(f.videos)) fs.utimesSync(f.videos, older, older);
+    return true;
+  }
+
   function fresh(phase, f, it) {
     const day = mtime(f.day);
     if (phase === 'wait') return Boolean(day) || Boolean(it.done && it.done.wait);
-    if (phase === 'prep') return Boolean(day);
+    // a day file from before the punch-in angle (1.2.244) is made again: its plans cut to the wrong close-up
+    if (phase === 'prep') return Boolean(day) && (readDay(f.day) || {}).punch !== undefined;
     const words = mtime(f.words);
     if (phase === 'transcribe') return Boolean(day && words && words >= day);
     const vids = mtime(f.videos);
@@ -405,7 +422,9 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
         if (!scanFolder(it.folder).files) throw new Error('The shoot folder is empty');
       } else await waitQuiet(it);
     } else if (phase === 'prep') {
+      const before = snap.files && snap.files.day ? readDay(snap.files.day) : null;
       snap = await eng.runPrep({});
+      if (snap.steps.prep.status === 'done') keepTranscript(snap.files, before);
       if (snap.steps.prep.status !== 'done') throw new Error(snap.steps.prep.error || `Prep ${snap.steps.prep.status}`);
       const mixer = (snap.day && snap.day.mixer) || {};
       it.result = { ...(it.result || {}), skips: (mixer.takes || []).reduce((n, t) => n + ((t.skips || []).length), 0),
@@ -488,6 +507,18 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
     it.done = { ...it.done, [phase]: true };
   }
 
+  /** A planned, unbuilt shoot whose day file predates the punch-in angle (1.2.244): run it again. */
+  function outdated(it) {
+    if (it.built || it.status === 'planning') return false;
+    try {
+      eng.useProject(it.project);
+      eng.select({ mc: it.folder, label: it.label, source: 'folder' });
+      const f = eng.snapshot().files || {};
+      const day = f.day && readDay(f.day);
+      return Boolean(day) && day.punch === undefined;
+    } catch { return false; }
+  }
+
   let runPromise = null;
   function run() {
     guardIdle();
@@ -497,7 +528,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
     stopping = false;
     q.error = null;
     q.endedAt = null;
-    q.items = q.items.map((it) => (['ready', 'approve', 'planning'].includes(it.status) ? it : { ...it, status: 'queued', phase: null, error: null }));
+    q.items = q.items.map((it) => (['ready', 'approve', 'planning'].includes(it.status) && !outdated(it) ? it : { ...it, status: 'queued', phase: null, error: null }));
     eng.holdProject(true);
     changed();
     runPromise = loop();
