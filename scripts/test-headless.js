@@ -43,11 +43,14 @@ for (const [rel, bytes] of [['CAM 1/A001.MXF', 10], ['CAM 2/B001.MP4', 10], ['CA
   const f = { day: path.join(runDir, 'day.json'), words: path.join(runDir, 'words.json'), videos: path.join(runDir, 'videos.json') };
   const calls = [];
   let videos = [{ id: 'a', include: true, plan: { status: 'planned' } }, { id: 'b', include: true }, { id: 'c', include: false }];
+  let batch = null;
+  let estimate = 2.5;
+  let refreshes = 0;
   const touch = (p) => { fs.writeFileSync(p, '{}'); const t = new Date(Date.now() + calls.length * 1000); fs.utimesSync(p, t, t); };
   let project = 'ProjA';
   let restored = false;
   const snap = (extra = {}) => ({ files: f, steps: { prep: { status: 'done' }, transcribe: { status: 'done' }, plan: { status: 'done' } },
-    videos: { videos }, slateAngle: null, day: { audio_source: 'wav', mixer: { takes: [{ skips: [{}, {}] }, { error: 'no readable timecode', skips: [] }] } }, ...extra });
+    videos: { videos, batch }, slateAngle: null, day: { audio_source: 'wav', mixer: { takes: [{ skips: [{}, {}] }, { error: 'no readable timecode', skips: [] }] } }, ...extra });
   const eng = {
     sanitizeLabel: (l) => String(l).replace(/[^A-Za-z0-9_-]/g, '_'),
     hasRunFolder: (p) => Boolean(prefs.cutThrough.runFolders[p]),
@@ -62,7 +65,18 @@ for (const [rel, bytes] of [['CAM 1/A001.MXF', 10], ['CAM 2/B001.MP4', 10], ['CA
     runTranscribe: async () => { calls.push(['transcribe']); touch(f.words); return snap(); },
     readSlate: async () => { throw new Error('no slate angle: not called'); },
     findVideos: async () => { calls.push(['videos']); touch(f.videos); return snap(); },
-    planVideos: async (a) => { calls.push(['plan', a.ids, a.delivery, a.direction]); videos = videos.map((v) => (a.ids.includes(v.id) ? { ...v, plan: { status: 'planned' } } : v)); return snap(); },
+    // Plan as a batch: priced (draft), sent, then collected on the second check
+    prepareBatch: async (a) => { calls.push(['plan', a.ids, a.delivery, a.direction]); batch = { status: 'draft', estimate, ids: a.ids }; return snap(); },
+    submitBatch: async () => { calls.push(['submit']); batch = { ...batch, status: 'in_progress', id: `msgbatch_${calls.length}`, collected: false }; refreshes = 0; return snap(); },
+    refreshBatch: async () => {
+      calls.push(['refresh']);
+      refreshes += 1;
+      if (refreshes >= 2) {
+        videos = videos.map((v) => (batch.ids.includes(v.id) ? { ...v, plan: { status: 'planned' } } : v));
+        batch = { ...batch, status: 'ended', collected: true };
+      }
+      return snap();
+    },
     cancel: () => calls.push(['cancel'])
   };
   let clock = 0;
@@ -84,13 +98,14 @@ for (const [rel, bytes] of [['CAM 1/A001.MXF', 10], ['CAM 2/B001.MP4', 10], ['CA
   assert.ok(sleeps >= 3, `waited for ingest to settle (${sleeps} checks)`);
   assert.deepStrictEqual(calls.filter((c) => ['prep', 'transcribe', 'videos', 'plan'].includes(c[0])).map((c) => c[0]), ['prep', 'transcribe', 'videos', 'plan']);
   assert.deepStrictEqual(calls.find((c) => c[0] === 'plan'), ['plan', ['b'], 'free', 'Keep the jokes']);   // only the unplanned, ticked one
+  assert.ok(calls.some((c) => c[0] === 'submit') && calls.filter((c) => c[0] === 'refresh').length >= 2, 'sent as a batch, waited, collected');
   assert.ok(calls.every((c) => c[0] !== 'select' || (c[1] === 'folder' && c[2])));
   assert.deepStrictEqual(it.result.skips, 2);
   assert.deepStrictEqual(it.result.noLtc, 1);
   assert.strictEqual(it.result.planned, 2);
   assert.ok(restored, 'project handed back');
   assert.deepStrictEqual(calls.filter((c) => c[0] === 'hold').map((c) => c[1]), [true, false]);
-  console.log('✓ run: waits for ingest, Prep → Transcribe → Videos → Plan (unplanned only), project handed back');
+  console.log('✓ run: waits for ingest, Prep → Transcribe → Videos → Plan as a batch (unplanned only), project handed back');
 
   // ── run again: everything is fresh, nothing reruns; a failure marks the run and stops it ──
   calls.length = 0;
@@ -153,6 +168,36 @@ for (const [rel, bytes] of [['CAM 1/A001.MXF', 10], ['CAM 2/B001.MP4', 10], ['CA
   assert.strictEqual(it4.result.noCode, 2);
   assert.ok(it4.result.notes.some((n) => /2 recordings with no slate code: named no-code_1/.test(n)), JSON.stringify(it4.result.notes));
   console.log('✓ slate unreadable: the run stops at Videos and picks up there; no-code videos are notes');
+
+  // ── Plan over $6: the run waits for an OK (other shoots carry on); Approve sends it ──
+  prefs.cutThrough.headless.items = [];
+  fs.rmSync(f.videos, { force: true });
+  videos = [{ id: 'v01', code: 'J0301', include: true }, { id: 'v02', code: 'J0302', include: true }];
+  eng.findVideos = async () => { touch(f.videos); return snap(); };
+  batch = null;
+  estimate = 8.4;
+  calls.length = 0;
+  let ended = null;
+  const h5 = createHeadless({ eng, getPrefs: () => prefs, setPrefs: (p) => { prefs = { ...prefs, ...p }; }, emit: () => {}, now: () => clock,
+    sleep: async () => {}, onEnded: (r) => { ended = r; } });
+  h5.add({ folder: shoot, project: 'ProjA', label: 'Big', waitForIngest: false });
+  h5.run();
+  await h5.whenIdle();
+  let it5 = prefs.cutThrough.headless.items[0];
+  assert.strictEqual(it5.status, 'approve', it5.error);
+  assert.ok(/\$8\.40/.test(it5.error), it5.error);
+  assert.ok(!calls.some((c) => c[0] === 'submit'), 'nothing sent before the OK');
+  assert.deepStrictEqual(ended.approve, [{ label: 'Big', estimate: 8.4 }]);
+  h5.run();                                       // Run again alone doesn't send it
+  await h5.whenIdle();
+  assert.strictEqual(prefs.cutThrough.headless.items[0].status, 'approve');
+  h5.approve({ label: 'Big' });
+  await h5.whenIdle();
+  it5 = prefs.cutThrough.headless.items[0];
+  assert.strictEqual(it5.status, 'ready', it5.error);
+  assert.strictEqual(calls.filter((c) => c[0] === 'submit').length, 1);
+  assert.strictEqual(it5.result.planned, 2);
+  console.log('✓ over $6: the run waits for an OK, Approve sends the batch and collects it');
 
   fs.rmSync(TMP, { recursive: true, force: true });
   console.log('all passed');

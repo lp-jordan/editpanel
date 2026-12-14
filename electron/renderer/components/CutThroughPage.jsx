@@ -608,6 +608,8 @@ function ctOvernightState(it, current, stepPct) {
     return stepPct != null ? `${name} ${Math.round(stepPct)}%` : name;
   }
   if (it.status === 'ready') return 'Ready to build';
+  if (it.status === 'approve') return 'Plan needs your OK';
+  if (it.status === 'planning') return 'Planning (batch sent)';
   if (it.status === 'failed') return `Failed at ${(CT_OVERNIGHT_PHASES.find(([k]) => k === it.phase) || [, 'a step'])[1]}`;
   if (it.status === 'stopped') return 'Stopped';
   if (it.status === 'waiting') return 'Waiting';
@@ -715,7 +717,7 @@ function CtOvernightAdd({ project, onAdd, onClose }) {
 }
 
 /** Overnight (headless) runs: wait for ingest → Prep from the folder → Transcribe → Videos → Plan. */
-function CtOvernight({ headless, steps, project, busy, error, onAdd, onRun, onStop, onRemove, onOpen, current: openLabel }) {
+function CtOvernight({ headless, steps, project, busy, error, onAdd, onRun, onStop, onRemove, onOpen, onApprove, current: openLabel }) {
   const items = (headless && headless.items) || [];
   const running = Boolean(headless && headless.running);
   const cur = headless && headless.current;
@@ -766,7 +768,12 @@ function CtOvernight({ headless, steps, project, busy, error, onAdd, onRun, onSt
                   {r.skips > 0 && <span className="tag warning">{r.skips} mixer skip{r.skips === 1 ? '' : 's'}</span>}
                   {r.noLtc > 0 && <span className="tag warning">{r.noLtc} take{r.noLtc === 1 ? '' : 's'} without timecode</span>}
                   {r.notes && r.notes.length > 0 && <span className="tag" title={r.notes.join('\n')}>{r.notes.length} note{r.notes.length === 1 ? '' : 's'}</span>}
-                  {it.error && <span className="ct-queue-failed">{it.error}</span>}
+                  {it.error && it.status !== 'approve' && <span className="ct-queue-failed">{it.error}</span>}
+                  {it.status === 'approve' && r.estimate != null && (
+                    <button type="button" className="btn small primary" disabled={busy} onClick={() => onApprove(it.label)}>
+                      Approve ${Number(r.estimate).toFixed(2)}
+                    </button>
+                  )}
                 </div>
                 <div className="ct-queue-actions">
                   {!running && <button type="button" className="btn small ghost" disabled={busy || it.project !== project} title={it.project !== project ? `Open ${it.project} in Resolve` : undefined}
@@ -1592,6 +1599,7 @@ function CutThroughPage({ connected }) {
           onRun={() => call('overnight', () => api.headlessRun())}
           onStop={() => call('overnight', () => api.headlessStop())}
           onRemove={(label) => call('overnight', () => api.headlessRemove(label))}
+          onApprove={(label) => call('overnight', () => api.headlessApprove({ label }))}
           onOpen={(it) => call('select', () => api.select({ mc: it.folder, label: it.label, source: 'folder' }))} />
       )}
 

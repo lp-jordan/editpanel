@@ -2832,8 +2832,12 @@ app.whenReady().then(() => {
     // the overnight (headless) runs reached the end: plans ready to Build in the morning
     onHeadlessEnded: (r) => {
       if (!Notification.isSupported()) return;
-      const body = `${r.ready} of ${r.total} shoot(s) planned${r.failed ? ` · ${r.failed} failed` : ''}`;
-      const n = new Notification({ title: r.ready ? 'Cut-through background run: ready to Build' : 'Cut-through background run stopped', body });
+      const ok = (r.approve || []).map((a) => `${a.label} · about $${Number(a.estimate || 0).toFixed(2)}`);
+      const body = ok.length ? `Plan needs your OK: ${ok.join('; ')}`
+        : `${r.ready} of ${r.total} shoot(s) planned${r.failed ? ` · ${r.failed} failed` : ''}`;
+      const title = ok.length ? 'Cut-through: Plan needs your OK'
+        : r.ready ? 'Cut-through background run: ready to Build' : 'Cut-through background run stopped';
+      const n = new Notification({ title, body });
       n.on('click', () => { if (win) { win.show(); win.focus(); } });
       n.show();
     },
@@ -3862,6 +3866,7 @@ app.whenReady().then(() => {
   ipcMain.handle('cut-through:headless-add', ctCall((a) => cutThrough.headlessAdd(a)));
   ipcMain.handle('cut-through:headless-remove', ctCall((a) => cutThrough.headlessRemove(a)));
   ipcMain.handle('cut-through:headless-run', ctCall(() => cutThrough.headlessRun()));
+  ipcMain.handle('cut-through:headless-approve', ctCall((a) => cutThrough.headlessApprove(a)));
   ipcMain.handle('cut-through:headless-stop', ctCall(() => cutThrough.headlessStop()));
   ipcMain.handle('cut-through:scan-folder', ctCall((a) => cutThrough.scanFolder(a)));
   ipcMain.handle('cut-through:settings', ctCall((a) => cutThrough.updateSettings(a)));

@@ -2849,6 +2849,7 @@ function createCutThrough(opts) {
   headless = createHeadless({
     eng: {
       snapshot, select, runPrep, runTranscribe, readSlate, findVideos, planVideos, cancel,
+      prepareBatch, submitBatch, refreshBatch,
       busy: () => s.busy,
       holdProject: (on) => { projectHeld = Boolean(on); if (!on) applyPendingProject(); },
       // a run belongs to the Resolve project it's built into; its files go in that project's run folder
@@ -2983,6 +2984,7 @@ function createCutThrough(opts) {
     headlessRemove: (a) => { headless.remove(a); return snapshot(); },
     headlessRun: () => { headless.run(); return snapshot(); },
     headlessStop: () => { headless.stop(); return snapshot(); },
+    headlessApprove: (a) => { headless.approve(a); return snapshot(); },
     headlessWhenIdle: () => headless.whenIdle(),
     scanFolder: ({ folder } = {}) => scanFolder(String(folder || '')),
     listMulticams,

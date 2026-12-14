@@ -17,6 +17,13 @@ const fs = require('fs');
 const path = require('path');
 
 const PHASES = ['wait', 'prep', 'transcribe', 'videos', 'plan'];
+const COST_LIMIT_USD = 6;           // a run's batch (one multicam) costing more waits for the editor's OK (Jordan 2026-12-14)
+const BATCH_WAIT_MS = 2 * 60 * 1000;  // how often a sent batch is checked
+const BATCH_LIVE = ['in_progress', 'canceling'];
+
+/** The run waits for the editor (a Plan over the cost limit): not a failure, nothing is lost. */
+class Hold extends Error {}
+
 const QUIET_MIN = 10;               // the folder must hold still this long before Prep (ingest done)
 const VIDEO_EXTS = new Set(['.mxf', '.mp4', '.mov']);
 const AUDIO_EXTS = new Set(['.wav', '.bwf']);
@@ -166,6 +173,64 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
     }
   }
 
+  function costLimit() {
+    const v = Number(((getPrefs() || {}).cutThrough || {}).costLimitUsd);
+    return Number.isFinite(v) && v > 0 ? v : COST_LIMIT_USD;
+  }
+
+  /** Every shoot whose batch was sent: wait for Anthropic, then collect (refreshBatch collects an ended one). */
+  async function collectAll() {
+    for (;;) {
+      const open = q.items.filter((it) => it.status === 'planning');
+      if (!open.length || stopping) return;
+      for (const it of open) {
+        if (stopping) return;
+        eng.useProject(it.project);
+        eng.select({ mc: it.folder, label: it.label, source: 'folder' });
+        let snap = eng.snapshot();
+        const b0 = snap.videos && snap.videos.batch;
+        if (!b0 || b0.id !== it.batchId) {
+          it.status = 'failed'; it.phase = 'plan'; it.error = 'The sent batch is gone from this run';
+          changed();
+          continue;
+        }
+        current = { label: it.label, phase: 'plan' };
+        try {
+          snap = b0.collected ? snap : await eng.refreshBatch();
+          const b = snap.videos && snap.videos.batch;
+          if (b && b.collected) {
+            it.result = { ...(it.result || {}), batch: 'collected', ...planned(snap) };
+            if (it.result.failed) it.result.notes = [...(it.result.notes || []), `${it.result.failed} video${it.result.failed === 1 ? '' : 's'} couldn't be planned`];
+            it.done = { ...it.done, plan: true };
+            it.status = 'ready';
+          } else if (b && !BATCH_LIVE.includes(b.status) && b.status !== 'ended') {
+            throw new Error(`The batch ${b.status}`);
+          }
+        } catch (err) {
+          it.status = 'failed';
+          it.phase = 'plan';
+          it.error = (err && err.message) || String(err);
+        } finally {
+          current = null;
+          changed();
+        }
+      }
+      if (q.items.some((it) => it.status === 'planning') && !stopping) await sleep(BATCH_WAIT_MS);
+    }
+  }
+
+  /** The editor's OK for a Plan over the limit: up to that estimate, then the run carries on. */
+  function approve({ label } = {}) {
+    const it = q.items.find((x) => x.label === label);
+    if (!it || it.status !== 'approve') throw new Error('Nothing waiting for an OK');
+    it.approved = Number((it.result || {}).estimate) || 0;
+    it.status = 'queued';
+    it.error = null;
+    changed();
+    if (!running) run();
+    return state();
+  }
+
   function planned(snap) {
     const list = (snap.videos && snap.videos.videos) || [];
     return { videos: list.length, planned: list.filter((v) => v.plan && v.plan.status === 'planned').length,
@@ -213,11 +278,28 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
       if (noCode) notes.push(`${noCode} recording${noCode === 1 ? '' : 's'} with no slate code: named no-code_1${noCode > 1 ? '…' : ''}`);
       it.result = { ...(it.result || {}), videos: list.length, noCode, notes };
     } else {
+      // Plan goes as a batch (half price): priced first; over the limit the run waits for an OK
       const todo = ((snap.videos && snap.videos.videos) || []).filter((v) => v.include && !(v.plan && v.plan.status === 'planned'));
-      if (todo.length) {
-        snap = await eng.planVideos({ ids: todo.map((v) => v.id), delivery: it.delivery || undefined,
-          direction: it.direction || undefined });
-        if (snap.steps.plan.status === 'failed') throw new Error(snap.steps.plan.error || 'Plan failed');
+      let b = snap.videos && snap.videos.batch;
+      const sent = b && b.id && !b.collected;
+      if (todo.length && !sent) {
+        if (!b || b.status !== 'draft') {
+          snap = await eng.prepareBatch({ ids: todo.map((v) => v.id), delivery: it.delivery || undefined, direction: it.direction || undefined });
+          b = snap.videos && snap.videos.batch;
+          if (!b || b.status !== 'draft') throw new Error(snap.steps.plan.error || 'The batch could not be prepared');
+        }
+        const limit = costLimit();
+        it.result = { ...(it.result || {}), estimate: b.estimate };
+        if (b.estimate > limit && !(it.approved != null && b.estimate <= it.approved + 0.005)) {
+          throw new Hold(`Plan needs your OK · about $${Number(b.estimate).toFixed(2)} (over $${limit})`);
+        }
+        snap = await eng.submitBatch();
+        b = snap.videos && snap.videos.batch;
+      }
+      if (b && b.id && !b.collected) {
+        it.batchId = b.id;
+        it.result = { ...(it.result || {}), batch: 'sent' };
+        return;                                   // collected once every shoot has had its turn (collectAll)
       }
       it.result = { ...(it.result || {}), ...planned(eng.snapshot()) };
       if (it.result.failed) {
@@ -238,7 +320,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
     stopping = false;
     q.error = null;
     q.endedAt = null;
-    q.items = q.items.map((it) => (it.status === 'ready' ? it : { ...it, status: 'queued', phase: null, error: null }));
+    q.items = q.items.map((it) => (['ready', 'approve', 'planning'].includes(it.status) ? it : { ...it, status: 'queued', phase: null, error: null }));
     eng.holdProject(true);
     changed();
     runPromise = loop();
@@ -250,15 +332,16 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
       // one run all the way through before the next: the first shoot is ready first
       for (const it of q.items) {
         if (stopping) break;
-        if (it.status === 'failed' || it.status === 'ready') continue;
+        if (['failed', 'ready', 'approve', 'planning'].includes(it.status)) continue;
         for (const phase of PHASES) {
           if (stopping) break;
           try {
             await runPhase(it, phase);
-            it.status = phase === 'plan' ? 'ready' : 'waiting';
+            it.status = phase === 'plan' ? (it.done && it.done.plan ? 'ready' : 'planning') : 'waiting';
             it.phase = phase;
           } catch (err) {
             if (stopping) { it.status = 'stopped'; it.error = null; break; }
+            if (err instanceof Hold) { it.status = 'approve'; it.phase = phase; it.error = err.message; break; }
             it.status = 'failed';
             it.phase = phase;
             it.error = (err && err.message) || String(err);
@@ -269,6 +352,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
           }
         }
       }
+      await collectAll();
     } finally {
       const wasStopped = stopping;
       running = false;
@@ -282,7 +366,8 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
       if (!wasStopped && onEnded) {
         try {
           onEnded({ total: q.items.length, ready: q.items.filter((it) => it.status === 'ready').length,
-            failed: q.items.filter((it) => it.status === 'failed').length });
+            failed: q.items.filter((it) => it.status === 'failed').length,
+            approve: q.items.filter((it) => it.status === 'approve').map((it) => ({ label: it.label, estimate: (it.result || {}).estimate })) });
         } catch (_) { /* never stops the run */ }
       }
     }
@@ -296,7 +381,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
     return state();
   }
 
-  return { state, add, remove, run, stop, isRunning: () => running, whenIdle: () => runPromise || Promise.resolve() };
+  return { state, add, remove, run, stop, approve, isRunning: () => running, whenIdle: () => runPromise || Promise.resolve() };
 }
 
 module.exports = { createHeadless, scanFolder, PHASES };
