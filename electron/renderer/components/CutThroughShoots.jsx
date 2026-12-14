@@ -84,6 +84,29 @@ function CtsBars({ stages, pct }) {
   );
 }
 
+/** The engine step behind a shoot's live stage (Footage / Sync = Prep; Build = Build all), or null. */
+function ctsLiveStep(it, ct, headless, buildAll) {
+  const cur = headless && headless.current;
+  if (buildAll && buildAll.current === it.label) return { key: 'build', st: ct.steps.build };
+  if (!cur || cur.label !== it.label || it.status !== 'running') return null;
+  if (cur.phase === 'videos' && ct.slateRead) return { key: 'videos', slate: ct.slateRead };
+  const st = ct.steps[cur.phase];
+  return st && st.status === 'running' ? { key: cur.phase, st } : null;
+}
+
+/** What it's doing now, how long it's been, about how long is left. */
+function CtsNow({ it, ct, headless, buildAll, now }) {
+  const live = ctsLiveStep(it, ct, headless, buildAll);
+  if (!live) return null;
+  if (live.slate) {
+    const p = live.slate;
+    return <CtProgress text={p.phase ? `Reading the slate · ${p.phase}` : 'Reading the slate'} startedAt={p.startedAt} pct={p.bar != null ? p.bar : null} now={now} />;
+  }
+  const est = ct.estimate;
+  const eta = live.key === 'transcribe' && est && est.day && est.day.transcribeMin ? est.day.transcribeMin * 60000 : null;
+  return ctStepProgress(live.st, now, eta);
+}
+
 /** Live progress of the step the background run is on (Prep, Transcribe, Plan report a bar). */
 function ctsPct(headless, steps) {
   const cur = headless && headless.current;
@@ -94,7 +117,7 @@ function ctsPct(headless, steps) {
 
 // ── 2 · your shoots ─────────────────────────────────────────────────────────────────────────
 
-function CtShoots({ headless, steps, buildAll, project, busy, error, onNew, onOpen, onBuildAll, onRun, onStop, onStepByStep }) {
+function CtShoots({ headless, steps, buildAll, project, busy, error, live, onNew, onOpen, onBuildAll, onRun, onStop, onStepByStep }) {
   const items = (headless && headless.items) || [];
   const running = Boolean(headless && headless.running);
   const cur = headless && headless.current;
@@ -132,7 +155,9 @@ function CtShoots({ headless, steps, buildAll, project, busy, error, onNew, onOp
                 <span className={`cts-pill is-${tone}`}>{pill}</span>
               </div>
               <CtsBars stages={ctsStages(it, cur, buildAll)} pct={it.status === 'running' ? pct : null} />
-              <span className={`cts-detail${it.status === 'failed' ? ' is-fail' : ''}`}>{ctsDetail(it)}</span>
+              <span className={`cts-detail${it.status === 'failed' ? ' is-fail' : ''}`}>
+                {live && live.label === it.label && live.text ? live.text : ctsDetail(it)}
+              </span>
             </button>
           );
         })}
@@ -397,7 +422,7 @@ function ctsStageDetail(it, k, buildAll) {
 
 const CTS_STATE_WORD = { done: 'Done', run: 'Working', need: 'Needs you', fail: 'Stopped', wait: 'Not yet' };
 
-function CtShoot({ it, ct, headless, buildAll, project, busy, error, onBack, onRun, onStop, onApprove, onBuild, onStepByStep, onLoadVideos, onRemove }) {
+function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack, onRun, onStop, onApprove, onBuild, onStepByStep, onLoadVideos, onRemove }) {
   const running = Boolean(headless && headless.running);
   const cur = headless && headless.current;
   const pct = it.status === 'running' ? ctsPct(headless, ct.steps) : null;
@@ -432,6 +457,10 @@ function CtShoot({ it, ct, headless, buildAll, project, busy, error, onBack, onR
         )}
       </div>
       {error && <div className="notice error">{error}</div>}
+
+      {(it.status === 'running' || (buildAll && buildAll.current === it.label)) && (
+        <section className="panel cts-section"><CtsNow it={it} ct={ct} headless={headless} buildAll={buildAll} now={now} /></section>
+      )}
 
       {/* Running (and the record of every step afterwards) */}
       {!isReady && !built && (

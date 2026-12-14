@@ -682,7 +682,7 @@ function CutThroughPage({ connected }) {
 
   React.useEffect(() => { setFirstCodeDraft(null); }, [ct && ct.project, ct && ct.label]);
 
-  const ticking = ct && (ct.busy || (ct.setup && ct.setup.installing && ct.setup.installing.phase));
+  const ticking = ct && (ct.busy || ct.buildAll || (ct.headless && ct.headless.running) || (ct.setup && ct.setup.installing && ct.setup.installing.phase));
   React.useEffect(() => {
     if (!ticking) return undefined;
     const t = setInterval(() => setNow(Date.now()), 1000);
@@ -1409,7 +1409,7 @@ function CutThroughPage({ connected }) {
               setView('shoot');
             }} />
         ) : shootIt ? (
-          <CtShoot it={shootIt} ct={ct} headless={headless} buildAll={ct.buildAll || null} project={ct.project} busy={hBusy} error={errors.overnight}
+          <CtShoot it={shootIt} ct={ct} headless={headless} buildAll={ct.buildAll || null} project={ct.project} busy={hBusy} error={errors.overnight} now={now}
             onBack={() => setView('shoots')}
             onRun={() => call('overnight', () => api.headlessRun())}
             onStop={() => call('overnight', () => api.headlessStop())}
@@ -1420,6 +1420,16 @@ function CutThroughPage({ connected }) {
             onRemove={async () => { await call('overnight', () => api.headlessRemove(shootIt.label)); setView('shoots'); }} />
         ) : (
           <CtShoots headless={headless} steps={steps} buildAll={ct.buildAll || null} project={ct.project} busy={hBusy} error={errors.overnight}
+            live={(() => {
+              // the running shoot's card says what it's doing now
+              const cur = headless.current;
+              const label = ct.buildAll ? ct.buildAll.current : cur && cur.label;
+              const st = ct.buildAll ? steps.build : cur && steps[cur.phase];
+              const p = st && st.status === 'running' ? st.progress || {} : null;
+              const text = ct.slateRead && cur && cur.phase === 'videos' ? `Reading the slate${ct.slateRead.phase ? ` · ${ct.slateRead.phase}` : ''}`
+                : p && p.phase ? `${p.phase} · ${ctDuration(now - (st.startedAt || now))}` : null;
+              return label ? { label, text } : null;
+            })()}
             onNew={() => setView('new')}
             onOpen={(it) => {
               setShootLabel(it.label);

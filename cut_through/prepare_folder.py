@@ -409,9 +409,11 @@ def build_day(st: Dict[str, str]) -> dict:
     found = find_cameras(folder)
     left_out = sorted({c["cam"] for c in found if c["cam"] not in CAMERAS})
     probed = []
-    for c in found:
+    for i, c in enumerate(found, 1):
         if c["cam"] not in CAMERAS:
             continue
+        if i == 1 or i % 10 == 0 or i == len(found):
+            phase(f"Reading the camera clips {i}/{len(found)}")
         p = probe(ffmpeg, c["path"])
         if p is None:
             say(f"   ✗ {os.path.relpath(c['path'], folder)}: no timecode or frame rate — left out")
