@@ -141,8 +141,10 @@ def probe(ffmpeg: str, path: str) -> Optional[dict]:
         fr = f"{round(n)}/1"
     fd = ltc.frame_duration(fr)
     seconds = int(dur.group(1)) * 3600 + int(dur.group(2)) * 60 + float(dur.group(3))
+    # the camera's own recording date (creation_time / MXF modification_date): a copy's file date isn't the shoot's
+    day = re.search(r"(?:creation_time|modification_date)\s*:\s*(\d{4}-\d\d-\d\d)", t)
     return {"tc": tc.group(1), "fd": fd, "frames": int(round(seconds / float(fd))),
-            "audio": bool(re.search(r"Stream #\d+:\d+.*?Audio:", t))}
+            "audio": bool(re.search(r"Stream #\d+:\d+.*?Audio:", t)), "date": day.group(1) if day else None}
 
 
 def usable(root: str, f: str) -> bool:
@@ -648,7 +650,10 @@ def build_day(st: Dict[str, str]) -> dict:
            "start_tc": _c.frames_to_tc(origin, fps, drop), "mixer": mixer,
            "atem": [{"input": c["cam"], "path": c["path"], "name": c["name"]} for c in aside],
            "picture_check": check and {k: v for k, v in check.items() if k != "atem_used"},
-           "notes": notes, "a1_angle": a1_angle, "punch": punch}
+           "notes": notes, "a1_angle": a1_angle, "punch": punch,
+           # the day most clips say they were recorded on (a camera with a wrong clock is outvoted): LPOS's slate by date
+           "shoot_date": max(sorted({c.get("date") for c in clips if c.get("date")}),
+                             key=lambda d: sum(1 for c in clips if c.get("date") == d), default=None)}
     # the day's audio, as prepare_multicam.pick_audio: mic WAVs, else Camera 1's own sound
     day["camera_audio_angles"] = sorted({c["angle"] for c in cams}, key=lambda a: (len(a), a))
     day["audio_source"], day["wav_mics"] = "wav", len(mics)

@@ -2071,6 +2071,35 @@ function createCutThrough(opts) {
     return c && (typeof c.isConfigured !== 'function' || c.isConfigured()) ? c : null;
   }
 
+  /** LPOS's slate notes from the shoot's date (a day either side: the camera's date is UTC) in every
+   *  project; the project whose ATEM start / stop rows line up with this footage's recordings wins.
+   *  → { lp: {id, name, byDate}, notes } or null. Remembered per label (the background run asks again). */
+  const slateDateMemo = new Map();
+  async function slateByDate() {
+    const date = s.day && s.day.shoot_date;
+    const c = lposClient();
+    if (!date || !c) return null;
+    const key = `${s.label}|${date}`;
+    if (slateDateMemo.has(key)) return slateDateMemo.get(key);
+    const near = new Set([-1, 0, 1].map((d) => new Date(Date.parse(`${date}T12:00:00Z`) + d * 86400000).toISOString().slice(0, 10)));
+    const data = await c.listProjects();
+    const projects = (data?.projects || []).map((p) => ({ id: String(p.projectId || p.id || ''), name: p.name || p.projectId })).filter((p) => p.id);
+    let best = null;
+    for (const p of projects) {
+      let notes;
+      try { notes = ((await c.getSlateNotes(p.id)) || {}).notes || []; } catch { continue; }
+      for (const run of videosLib.shootDays(notes.filter((n) => n.date && near.has(n.date)))) {
+        if (!run.some((n) => n.code && n.code !== 'ATEM')) continue;
+        const fit = videosLib.slateOffset(s.day, run);
+        if (fit.matched > 0 && (!best || fit.matched > best.fit.matched || (fit.matched === best.fit.matched && fit.codesInside > best.fit.codesInside))) {
+          best = { lp: { id: p.id, name: p.name, byDate: date }, notes: run, fit };
+        }
+      }
+    }
+    slateDateMemo.set(key, best);
+    return best;
+  }
+
   async function listLposProjects() {
     const c = lposClient();
     s.lposLoading = true;
@@ -2114,9 +2143,18 @@ function createCutThrough(opts) {
     // again = the last Find's saved slate notes + offset (Join / Split): the LPOS slate is not read
     // again, so rows added since (another day on the same times of day) can't change every code
     // noSlate: skip LPOS's slate log (a background run naming videos from the Camera 6 read alone)
-    const lp = again ? (again.lpos || null) : noSlate ? null : settings().lposProject;
-    // a background run naming videos from LPOS alone: no linked LPOS project is a failed read, not "no slate"
-    if (requireLpos && !again && !noSlate && !lp) throw new Error(`${s.project || 'this Resolve project'} isn't linked to an LPOS project`);
+    let lp = again ? (again.lpos || null) : noSlate ? null : settings().lposProject;
+    let found_ = null;
+    // a folder run with no linked LPOS project: the slate logged on the shoot's date, from whichever project has it
+    if (!lp && !again && !noSlate && s.day && s.day.source === 'folder') {
+      found_ = await slateByDate();
+      if (found_) lp = found_.lp;
+    }
+    // a background run naming videos from LPOS alone: no slate found is a failed read, not "no slate"
+    if (requireLpos && !again && !noSlate && !lp) {
+      throw new Error(s.day && s.day.shoot_date ? `no LPOS slate notes from ${s.day.shoot_date} line up with this footage`
+        : `${s.project || 'this Resolve project'} isn't linked to an LPOS project and the footage has no recording date`);
+    }
     let notes = [];
     let first = '';
     let offset;
@@ -2130,7 +2168,7 @@ function createCutThrough(opts) {
       if (lp) {
         const c = lposClient();
         if (!c) throw new Error('LPOS not connected — pick "No slate" to split by recordings only');
-        const data = await c.getSlateNotes(lp.id);
+        const data = found_ ? { notes: found_.notes } : await c.getSlateNotes(lp.id);
         notes = Array.isArray(data?.notes) ? data.notes : [];
       }
       first = lp ? String(firstCode || '').trim() : '';
