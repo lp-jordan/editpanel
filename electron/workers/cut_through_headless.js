@@ -239,6 +239,14 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
     }
   }
 
+  /** Build all (step 7): what Build did for a shoot — ok, error, when. A failed one is tried again next time. */
+  function markBuilt(label, info) {
+    const it = q.items.find((x) => x.label === label);
+    if (!it) return;
+    it.built = { ...info, at: now() };
+    changed();
+  }
+
   /** The editor's OK for a Plan over the limit: up to that estimate, then the run carries on. */
   function approve({ label } = {}) {
     const it = q.items.find((x) => x.label === label);
@@ -430,7 +438,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
     return state();
   }
 
-  return { state, add, remove, run, stop, approve, isRunning: () => running, whenIdle: () => runPromise || Promise.resolve() };
+  return { state, add, remove, run, stop, approve, markBuilt, isRunning: () => running, whenIdle: () => runPromise || Promise.resolve() };
 }
 
 module.exports = { createHeadless, scanFolder, PHASES };

@@ -239,10 +239,12 @@ function createCutThrough(opts) {
     filesDir = path.join(os.homedir(), 'Documents', 'Cut-through'),  // default home of run files
     onQueueEnded = null,           // ({ project, total, ready, failed }) => void: the multicam queue reached the end
     ingestState = () => null,      // () => card ingest's state ('running' | 'done' | 'canceled' | null)
-    onHeadlessEnded = null,        // ({ total, ready, failed }) => void: the overnight runs reached the end
+    onHeadlessEnded = null,
+    onBuildAllEnded = null,        // ({ built, failed, skipped }) => void: Build all reached the end        // ({ total, ready, failed }) => void: the overnight runs reached the end
     onBatchEnded = null,           // ({ label, videos, minutes, counts, … }) => void: a queued batch has ended; also turns on the queue watch
     onStepFinished = null          // ({ step, status, label, multicam, project, error, videos }) => void: a step ended (LPOS /editing)
   } = opts;
+  let buildAll = null;               // Build all (step 7): { total, done, current, results, skipped } while running
 
   const s = {
     multicams: [],
@@ -814,6 +816,7 @@ function createCutThrough(opts) {
       videosReady: videosToBuild().length,
       queue: queue ? queue.state() : null,
       headless: headless ? headless.state() : null,
+      buildAll,
       // Cancel can stop it: a child process (Transcribe, the placer, ffmpeg) or the slate read; not a Claude call or a Resolve step
       cancelable: Boolean(child) || Boolean(s.slateRead) || Boolean(claudeAbort) || s.busy === 'score' };
   }
@@ -1372,6 +1375,52 @@ function createCutThrough(opts) {
     // mark what's left on the new rough cuts straight away (Jordan looks once, after this)
     if (!out.error && fs.existsSync(files().words)) await runCheck({});
     return snapshot();
+  }
+
+  /** Build all (step 7): every ready background shoot in the project Resolve has open, one after another,
+   *  with the normal Build (footage, multicam, every video, round 2, Check markers, bins). Built shoots
+   *  are skipped next time; a failed one is tried again. */
+  function startBuildAll() {
+    if (buildAll) throw new Error('Build all is already running');
+    if (headless.isRunning()) throw new Error('A background run is going — let it finish or stop it first');
+    if (s.busy) throw new Error(`${s.busy} is still running`);
+    const ready = (headless.state().items || []).filter((it) => it.status === 'ready' && !(it.built && it.built.ok));
+    if (!ready.length) throw new Error('Nothing ready to build');
+    const here = ready.filter((it) => it.project === s.project);
+    if (!here.length) throw new Error(`Open ${ready[0].project} in Resolve to build it`);
+    buildAll = { total: here.length, done: 0, current: null, results: [], skipped: ready.length - here.length };
+    emit();
+    (async () => {
+      try {
+        for (const it of here) {
+          if (canceled && buildAll.results.length) break;
+          buildAll.current = it.label;
+          emit();
+          let ok = false;
+          let error = null;
+          try {
+            select({ mc: it.folder, label: it.label, source: 'folder' });
+            await runBuild({});
+            const st = s.steps.build || {};
+            ok = st.status === 'done' && !st.error;
+            error = ok ? null : (st.error || `Build ${st.status || 'stopped'}`);
+          } catch (err) {
+            error = errMsg(err);
+          }
+          headless.markBuilt(it.label, { ok, error, videos: videosToBuild().length });
+          buildAll.results.push({ label: it.label, ok, error });
+          buildAll.done += 1;
+          emit();
+        }
+      } finally {
+        const r = buildAll;
+        buildAll = null;
+        emit();
+        if (onBuildAllEnded) {
+          try { onBuildAllEnded({ built: r.results.filter((x) => x.ok).length, failed: r.results.filter((x) => !x.ok).length, skipped: r.skipped, results: r.results }); } catch (_) { /* never stops */ }
+        }
+      }
+    })();
   }
 
   /** Round 2 inside the running Build step (its log, progress and trace id). Never fails Build:
@@ -2987,6 +3036,7 @@ function createCutThrough(opts) {
     headlessRun: () => { headless.run(); return snapshot(); },
     headlessStop: () => { headless.stop(); return snapshot(); },
     headlessApprove: (a) => { headless.approve(a); return snapshot(); },
+    headlessBuildAll: () => { startBuildAll(); return snapshot(); },
     // card ingest's "Start cut-through when done": the shoot waits for the copy, then runs (joins a run that's going)
     headlessFromIngest: (a) => {
       headless.add({ ...a, waitForIngest: true, waitForCards: true });

@@ -607,6 +607,8 @@ function ctOvernightState(it, current, stepPct) {
     const name = { prep: 'Prepping', transcribe: 'Transcribing', videos: 'Finding videos', plan: 'Planning' }[current.phase] || 'Running';
     return stepPct != null ? `${name} ${Math.round(stepPct)}%` : name;
   }
+  if (it.status === 'ready' && it.built && it.built.ok) return 'Built';
+  if (it.status === 'ready' && it.built && !it.built.ok) return 'Build failed';
   if (it.status === 'ready') return 'Ready to build';
   if (it.status === 'approve') return 'Plan needs your OK';
   if (it.status === 'planning') return 'Planning (batch sent)';
@@ -717,7 +719,7 @@ function CtOvernightAdd({ project, onAdd, onClose }) {
 }
 
 /** Overnight (headless) runs: wait for ingest → Prep from the folder → Transcribe → Videos → Plan. */
-function CtOvernight({ headless, steps, project, busy, error, onAdd, onRun, onStop, onRemove, onOpen, onApprove, current: openLabel }) {
+function CtOvernight({ headless, steps, project, busy, error, onAdd, onRun, onStop, onRemove, onOpen, onApprove, onBuildAll, buildAll, current: openLabel }) {
   const items = (headless && headless.items) || [];
   const running = Boolean(headless && headless.running);
   const cur = headless && headless.current;
@@ -731,7 +733,11 @@ function CtOvernight({ headless, steps, project, busy, error, onAdd, onRun, onSt
         <h3 className="ct-step-title">Background</h3>
         <span className="ct-step-status">{items.length ? `${ready} of ${items.length} ready to build` : 'Empty'}</span>
         <div className="ct-step-actions">
-          {!running && <button type="button" className="btn small ghost" disabled={busy} onClick={onAdd}>Add shoot folder</button>}
+          {buildAll && <span className="dim">Building {buildAll.current} · {buildAll.done + 1} of {buildAll.total}</span>}
+          {!running && !buildAll && items.some((it) => it.status === 'ready' && !(it.built && it.built.ok)) && (
+            <button type="button" className="btn small primary" disabled={busy} onClick={onBuildAll}>Build all</button>
+          )}
+          {!running && <button type="button" className="btn small ghost" disabled={busy || Boolean(buildAll)} onClick={onAdd}>Add shoot folder</button>}
           {running
             ? <button type="button" className="btn small ghost" onClick={onStop}>Stop</button>
             : items.length > 0 && ready < items.length && <button type="button" className="btn small" disabled={busy} onClick={onRun}>Run</button>}
@@ -769,6 +775,7 @@ function CtOvernight({ headless, steps, project, busy, error, onAdd, onRun, onSt
                   {r.noLtc > 0 && <span className="tag warning">{r.noLtc} take{r.noLtc === 1 ? '' : 's'} without timecode</span>}
                   {r.notes && r.notes.length > 0 && <span className="tag" title={r.notes.join('\n')}>{r.notes.length} note{r.notes.length === 1 ? '' : 's'}</span>}
                   {it.error && it.status !== 'approve' && <span className="ct-queue-failed">{it.error}</span>}
+                  {it.built && !it.built.ok && it.built.error && <span className="ct-queue-failed">{it.built.error}</span>}
                   {it.status === 'approve' && r.estimate != null && (
                     <button type="button" className="btn small primary" disabled={busy} onClick={() => onApprove(it.label)}>
                       Approve ${Number(r.estimate).toFixed(2)}
@@ -1600,6 +1607,8 @@ function CutThroughPage({ connected }) {
           onStop={() => call('overnight', () => api.headlessStop())}
           onRemove={(label) => call('overnight', () => api.headlessRemove(label))}
           onApprove={(label) => call('overnight', () => api.headlessApprove({ label }))}
+          onBuildAll={() => call('overnight', () => api.headlessBuildAll())}
+          buildAll={ct.buildAll || null}
           onOpen={(it) => call('select', () => api.select({ mc: it.folder, label: it.label, source: 'folder' }))} />
       )}
 

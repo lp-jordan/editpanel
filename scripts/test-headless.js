@@ -270,6 +270,18 @@ for (const [rel, bytes] of [['CAM 1/A001.MXF', 10], ['CAM 2/B001.MP4', 10], ['CA
   assert.ok(/canceled/.test(prefs.cutThrough.headless.items[0].error));
   console.log('✓ from card ingest: waits for the copy, a shoot added mid-run joins, a canceled ingest stops it');
 
+  // ── Build all marks each shoot; it survives a reload ──
+  prefs.cutThrough.headless.items = [];
+  const h8 = createHeadless({ eng, getPrefs: () => prefs, setPrefs: (p) => { prefs = { ...prefs, ...p }; }, emit: () => {}, now: () => clock, sleep: async () => {} });
+  h8.add({ folder: shoot, project: 'ProjA', label: 'B1', waitForIngest: false });
+  h8.add({ folder: shoot2, project: 'ProjA', label: 'B2', waitForIngest: false });
+  h8.markBuilt('B1', { ok: true, error: null, videos: 1 });
+  h8.markBuilt('B2', { ok: false, error: 'Resolve not connected', videos: 1 });
+  const reread = createHeadless({ eng, getPrefs: () => prefs, setPrefs: () => {}, emit: () => {}, now: () => clock, sleep: async () => {} });
+  const built = Object.fromEntries(reread.state().items.map((x) => [x.label, [x.built.ok, x.built.error]]));
+  assert.deepStrictEqual(built, { B1: [true, null], B2: [false, 'Resolve not connected'] });
+  console.log('✓ build all: built / failed kept per shoot');
+
   fs.rmSync(TMP, { recursive: true, force: true });
   console.log('all passed');
 })().catch((err) => { console.error(err); process.exit(1); });
