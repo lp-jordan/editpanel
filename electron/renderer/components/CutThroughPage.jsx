@@ -681,7 +681,7 @@ function CtOvernightAdd({ project, onAdd, onClose }) {
                   {chans.map((c) => (
                     <label key={c} className="ct-field">Channel {c}
                       <select value={roles[c] || ''} onChange={(e) => setRoles({ ...roles, [c]: e.target.value })}>
-                        <option value="">Not used</option>
+                        <option value="">Auto</option>
                         {cams.map((n) => <option key={n} value={`Camera ${n}`}>Camera {n}'s person</option>)}
                       </select>
                     </label>

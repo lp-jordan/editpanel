@@ -192,6 +192,7 @@ def main() -> None:
     # their timecode is never changed — stamping it knocked them offline in the original)
     wavs = wav_timecodes(xml, name)
     day_mics = None
+    day_a1 = None
     if not wavs:
         # headless (prepare_folder.py): the mixer files were never put in the multicam; the day file says
         # where every piece goes (DAY_FILE, else the run folder's day_<LABEL>.json when Prep read a folder)
@@ -199,6 +200,7 @@ def main() -> None:
         day = json.load(open(day_path, encoding="utf-8")) if os.path.isfile(day_path) else {}
         if day.get("source") == "folder" and day.get("audio_source") == "wav":
             day_mics = [m for m in day.get("mics") or [] if not m.get("camera")]
+            day_a1 = day.get("a1_angle")                 # the ATEM's sound (the stereo mix) is on this angle
             wavs = {m["name"]: (0, m["angle"], m["path"], 1) for m in day_mics}
     if not wavs and any((pl.get("audio") or {}).get("source") == "wav" for pl in plans):
         # the plans were cut from mic WAVs but this multicam has none: it's the copy an earlier
@@ -217,6 +219,7 @@ def main() -> None:
     mk = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mk)
     mk.DAY_MICS = day_mics
+    mk.DAY_A1 = day_a1
     out = os.path.join(OUT_DIR, f"{LABEL}_joined.fcpxml")
     plan_args = [f"{p}:{n}" for p, n in videos]
     args = [src, out, *(f"{k}={v}" for k, v in MICS.items()), f"joined={joined}", *plan_args]

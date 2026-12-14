@@ -123,10 +123,11 @@ def scene(seed, n):
     return np.array(out)
 
 
-def frames_clip(path, frames, tc):
+def frames_clip(path, frames, tc, wav=None):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "gray",
-                    "-s", "128x72", "-r", "24000/1001", "-i", "-", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono",
+                    "-s", "128x72", "-r", "24000/1001", "-i", "-",
+                    *(["-i", wav] if wav else ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono"]),
                     "-timecode", tc, "-c:v", "libx264", "-qp", "5", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", "-y", path], input=frames.tobytes(), check=True)
 
 
@@ -157,6 +158,49 @@ with tempfile.TemporaryDirectory() as d:
     check("picture: ATEM clock corrected", slate["start_tc"] == "09:59:59:14" and slate["angle"] == "Camera 6", slate)
     check("picture: ATEM 1–3 not used as angles", sorted(a["input"] for a in day["atem"]) == [1, 2, 3], day["atem"])
     check("picture: notes", any("placed by picture" in n for n in day["notes"]) and any("ahead of" in n for n in day["notes"]), day["notes"])
+
+def talk(seed, seconds):
+    """Speech-like sound: bursts of noise of random length and level, with pauses."""
+    rng = np.random.default_rng(seed)
+    out = []
+    while sum(map(len, out)) < seconds * SR:
+        n = int(rng.uniform(0.2, 1.2) * SR)
+        out.append(rng.normal(0, rng.uniform(0.05, 0.3), n) if rng.random() < 0.6 else np.zeros(n))
+    return np.concatenate(out)[: int(seconds * SR)]
+
+
+with tempfile.TemporaryDirectory() as d:
+    # sound: the ATEM records the mixer's mix 5 frames early; take CQ-MT002 is another day at the same
+    # time of day (same timecode, different talk); ch 1 is a steady hum (not live), ch 4 the speaker
+    shoot = os.path.join(d, "snd")
+    n = 960                                                       # ~40 s
+    voice = talk(7, n * float(FD) + 1)
+    lead = int(round(5 * float(FD) * SR))
+    atem_wav = os.path.join(d, "atem.wav")
+    ltc.write_wav(atem_wav, np.concatenate([voice[lead:], np.zeros(lead)]))
+    frames_clip(os.path.join(shoot, "Sess", "CAM 1", "Sess CAM 1 01.mp4"), scene(1, n), "10:00:00:00")
+    frames_clip(os.path.join(shoot, "Sess", "CAM 6", "Sess CAM 6 01.mp4"), scene(6, n), "10:00:00:00", atem_wav)
+    code = ltc.encode(864000, n, FD)
+    for take, v in (("CQ-MT001", voice), ("CQ-MT002", talk(99, n * float(FD) + 1))):
+        dd = os.path.join(shoot, "AUDIO", take)
+        os.makedirs(dd)
+        ltc.write_wav(os.path.join(dd, "07IP7.WAV"), code)
+        ltc.write_wav(os.path.join(dd, "04MIC4.WAV"), v[: len(code)])
+        ltc.write_wav(os.path.join(dd, "01MIC1.WAV"), 0.05 * np.sin(np.arange(len(code)) / 7.0))
+    out = os.path.join(d, "run")
+    r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), f"FOLDER={shoot}", "LABEL=S1",
+                        f"OUT_DIR={out}", "SPEAKERS=4=Camera 1"], capture_output=True, text=True)
+    print(r.stdout[-1500:])
+    check("sound: ran", r.returncode == 0, r.stderr[-800:])
+    day = json.load(open(os.path.join(out, "day_S1.json")))
+    tk = day["mixer"]["takes"]
+    check("sound: this shoot's take kept", [t["take"] for t in tk] == ["CQ-MT001"], tk)
+    check("sound: other day's take dropped by sound",
+          any(t["take"] == "CQ-MT002" and "ATEM" in t["why"] for t in day["mixer"]["not_this_shoot"]), day["mixer"]["not_this_shoot"])
+    check("sound: live track found, hum ignored", tk and tk[0].get("live") == [4] and tk[0]["roles"] == {"4": "Camera 1"}, tk)
+    check("sound: A1 on the slate angle", day.get("a1_angle") == "Camera 6", day.get("a1_angle"))
+    slate = [p for p in day["picture_clips"] if p["angle"] == "Camera 6"][0]
+    check("sound: ATEM sound moved 5 frames later", slate["start_tc"] == "10:00:00:05" and slate.get("file_tc") == "10:00:00:00", slate)
 
 print("all passed" if not fails else f"{fails} failed")
 sys.exit(1 if fails else 0)

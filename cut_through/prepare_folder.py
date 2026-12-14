@@ -29,7 +29,15 @@ skip become a real gap.
 Settings (globals, or key=value on the command line):
   FOLDER   the shoot folder                      LABEL   the run's label
   OUT_DIR  the run folder                        MC      the multicam's name (default LABEL)
-  ROLES    mixer channel → the angle of the person on that mic, "1=Camera 2;2=Camera 3"
+  ROLES    mixer channel → the angle of the person on that mic, "1=Camera 2;2=Camera 3" (overrides the
+           automatic choice below for every take)
+  Without ROLES, each take's live tracks decide (live_tracks): a solo track (SOLO_TRACKS, "1,2") is
+  SOLO_CAMERA's person (default Camera 1 = A CAM); a conversation track is its speaker's close-up
+  (SPEAKERS, track → camera, "4=Camera 2;5=Camera 3;6=Camera 4").
+  SOUND_CHECK  1 (default): with an ATEM recording, each take is matched to the ATEM's sound: of two
+           takes at the same time of day (another day on the mixer's card) the one that isn't the
+           ATEM's is left out, and the ATEM's sound goes on A1 (day "a1_angle", the slate angle, moved
+           to line up with the mixer — the ATEM's audio leads its picture). 0 = off.
   LTC_CHANNEL  7                                 AUDIO_SHIFT_FRAMES  0 (+ = mics later, the
                                                  wireless delay; measured on a real shoot)
   FFMPEG   ffmpeg to read clip timecode (env FFMPEG_PATH, else ffmpeg on the PATH)
@@ -255,6 +263,56 @@ def take_ltc(take: dict, ltc_ch: int, fd: Fraction) -> dict:
 
 # ── day file ─────────────────────────────────────────────────────────────────────────────────────
 
+def live_tracks(take: dict, ltc_ch: int, blocks: int = 300) -> Dict[int, float]:
+    """Which of a take's channel files carry sound: ~`blocks` half-seconds spread through the take.
+    → {channel: loud level (dBFS, 90th percentile)} for the live ones. Live = it gets loud (above
+    −50 dBFS) and moves (10 dB between quiet and loud), so hiss or an unplugged input doesn't count."""
+    import numpy as np
+    out = {}
+    for ch, path in sorted(take.get("files", {}).items()):
+        if ch == ltc_ch:
+            continue
+        try:
+            w = ltc.Wav(path)
+        except Exception:
+            continue
+        n = w.rate // 2
+        step = max(n, w.frames // blocks)
+        lv = []
+        for at in range(0, max(1, w.frames - n), step):
+            x = w.read(at, n, 0)
+            lv.append(20 * np.log10(float(np.sqrt(np.mean(x.astype(np.float64) ** 2))) + 1e-12))
+        if not lv:
+            continue
+        hi, lo = float(np.percentile(lv, 90)), float(np.percentile(lv, 10))
+        if hi > -50 and hi - lo > 10:
+            out[ch] = round(hi, 1)
+    return out
+
+
+def auto_roles(take: str, live: Dict[int, float], speakers: Dict[int, str], solo_tracks: List[int],
+               solo_cam: str, angles: List[str], notes: List[str]) -> Dict[int, str]:
+    """A take's mics from its live tracks: a solo track (1 or 2) is the main camera's person; a
+    conversation track (4–6) is its speaker's close-up, from the Speakers table."""
+    out = {}
+    solos = [c for c in solo_tracks if c in live]
+    if solos:
+        pick = max(solos, key=lambda c: live[c])
+        out[pick] = solo_cam
+        if len(solos) > 1:
+            notes.append(f"Take {take}: solo tracks {solos} both live — used ch {pick} (louder)")
+    for ch, cam in sorted(speakers.items()):
+        if ch in live:
+            if cam in angles:
+                out[ch] = cam
+            else:
+                notes.append(f"Take {take}: ch {ch} is live but its camera ({cam}) isn't in this shoot — left out")
+    rest = [c for c in live if c not in out and c not in solos]
+    if rest:
+        notes.append(f"Take {take}: ch {rest} live but not a solo or speaker track — left out")
+    return out
+
+
 def place_by_picture(cards: List[dict], atem: List[dict], ffmpeg: str, folder: str, notes: List[str],
                      run: bool = True) -> dict:
     """Check the cards against the ATEM's recording (picture_check.py) and apply it, in place:
@@ -379,6 +437,118 @@ def build_day(st: Dict[str, str]) -> dict:
         check = place_by_picture(cards, atem, ffmpeg, folder, notes, st.get("PICTURE_CHECK", "1") != "0")
     clips = cards + (check["atem_used"] if check else []) if cards else atem
     aside = [c for c in atem if c not in clips] if cards else []
+    origin0 = min(c["in_f"] for c in clips)
+    end0 = max(c["in_f"] + c["frames"] for c in clips)
+
+    # the mixer: which takes are this shoot's, their timecode, and which tracks are live
+    mixer = {"ltc_channel": ltc_ch, "roles": {str(k): v for k, v in roles.items()} or "auto",
+             "shift_frames": shift, "takes": [], "not_this_shoot": []}
+    speakers = parse_roles(st.get("SPEAKERS") or "4=Camera 2;5=Camera 3;6=Camera 4")
+    solo_tracks = [int(x) for x in re.findall(r"\d+", st.get("SOLO_TRACKS") or "1,2")]
+    card_angles = sorted({f"Camera {c['cam']}" for c in clips})
+    solo_cam = st.get("SOLO_CAMERA") or ("Camera 1" if "Camera 1" in card_angles else card_angles[0])
+    takes = find_takes(folder)
+    if takes and roles:
+        bad = [a for a in roles.values() if a not in card_angles]
+        if bad:
+            raise RuntimeError(f"ROLES names angle(s) {bad} that no camera folder makes (angles: {card_angles})")
+    readings = []                                       # (take, t, res, roles)
+    slack = 60 / float(fd)                              # a minute either side of the cameras
+    for i, take in enumerate(takes, 1):
+        phase(f"Looking for timecode on mixer take {i}/{len(takes)} ({take['take']})")
+        ch, q = find_ltc(take, ltc_ch, fd)
+        if ch is None:
+            mixer["not_this_shoot"].append({"take": take["take"], "why": "no timecode"})
+            continue
+        if q["end"] < origin0 - slack or q["start"] > end0 + slack:
+            mixer["not_this_shoot"].append({"take": take["take"], "why": "not during the cameras",
+                                            "tc": _c.frames_to_tc(int(q["start"]), fps, drop)})
+            continue
+        phase(f"Reading timecode on mixer take {take['take']} (channel {ch})")
+        res = take_ltc(take, ch, fd)
+        t = {"take": take["take"], "ltc_channel": ch, "coverage": round(res.get("coverage", 0.0), 3),
+             "drift_ppm": None if res.get("drift_ppm") is None else round(res["drift_ppm"], 1),
+             "pieces": len(res["pieces"]), "skips": [], "error": res.get("error")}
+        if not res["pieces"]:
+            t["error"] = t["error"] or "no readable timecode"
+            say(f"   ✗ take {take['take']}: {t['error']} — its mics are left out (the cut uses camera audio there)")
+            mixer["takes"].append(t)
+            continue
+        if take.get("poly"):
+            t["error"] = "one multichannel file per take: Transcribe can't read one channel of it yet"
+            say(f"   ✗ take {take['take']}: {t['error']} — its mics are left out")
+            mixer["takes"].append(t)
+            continue
+        if roles:
+            take_roles = dict(roles)
+        else:
+            phase(f"Listening for live tracks in mixer take {take['take']}")
+            live = live_tracks(take, ch)
+            t["live"] = sorted(live)
+            take_roles = auto_roles(take["take"], live, speakers, solo_tracks, solo_cam, card_angles, notes)
+        t["roles"] = {str(k): v for k, v in sorted(take_roles.items())}
+        mixer["takes"].append(t)
+        readings.append((take, t, res, take_roles))
+        say(f"   take {take['take']}: LTC on channel {ch}, {t['coverage']:.0%} readable, drift "
+            f"{'?' if t['drift_ppm'] is None else t['drift_ppm']} ppm, {t['pieces']} piece(s); "
+            + (", ".join(f"ch {k} → {v}" for k, v in sorted(take_roles.items())) or "no live mic tracks"))
+
+    def place(res, k):                                   # piece k of a take: (TC-1 frame of its first sample, piece)
+        p = res["pieces"][k]
+        return p["tc_from"] + shift, p
+
+    # the ATEM's sound: it settles takes that claim the same time (other days on the mixer's card),
+    # and it is the stereo mix on A1 (through the slate angle, moved to line up with the mixer)
+    atem_audio = next((c for c in sorted(clips, key=lambda c: c["cam"] != 6) if c["atem"] and c["audio"]), None)
+    scores = {}
+    if atem_audio is not None and st.get("SOUND_CHECK", "1") != "0":
+        import sound_check
+        for take, t, res, take_roles in readings:
+            if not take_roles:
+                continue
+            phase(f"Matching mixer take {take['take']} to the ATEM's sound")
+            r = sound_check.lag(ffmpeg, atem_audio, [take["files"][c] for c in sorted(take_roles)], res, shift, fd)
+            if r:
+                scores[take["take"]] = r
+                t["atem_match"] = round(r["score"], 3)
+    if len(readings) > 1:
+        spans = []
+        for take, t, res, _r in readings:
+            a0, _p = place(res, 0)
+            b0, pb = place(res, len(res["pieces"]) - 1)
+            spans.append((a0, b0 + (pb["file_to"] - pb["file_from"]) / res["rate"] / float(fd), take["take"]))
+        drop_takes = set()
+        for x in spans:
+            for y in spans:
+                if x[2] < y[2] and x[0] < y[1] and y[0] < x[1]:
+                    sx, sy = (scores.get(x[2]) or {}).get("score", 0), (scores.get(y[2]) or {}).get("score", 0)
+                    if max(sx, sy) >= 0.5 and abs(sx - sy) >= 0.2:
+                        drop_takes.add(y[2] if sx > sy else x[2])
+                    else:
+                        notes.append(f"Mixer takes {x[2]} and {y[2]} cover the same time of day (another day on the card?) "
+                                     "and the ATEM's sound can't tell which is this shoot's: both kept — check")
+        for take, t, res, _r in [r for r in readings if r[0]["take"] in drop_takes]:
+            mixer["takes"].remove(t)
+            mixer["not_this_shoot"].append({"take": take["take"], "why": "its sound isn't the ATEM's (another day)"})
+        readings = [r for r in readings if r[0]["take"] not in drop_takes]
+    a1_angle = None
+    if atem_audio is not None and atem_audio in clips and any(r[3] for r in readings):
+        good = [scores[r[0]["take"]] for r in readings if r[0]["take"] in scores and scores[r[0]["take"]]["score"] >= 0.6]
+        if good:
+            best = max(good, key=lambda g: g["score"])
+            move = int(round(best["lag_frames"]))
+            a1_angle = f"Camera {atem_audio['cam']}"
+            if atem_audio["cam"] == 6:                   # the slate: its picture can sit a few frames off, its sound can't
+                atem_audio["in_f"] += move
+                if move:
+                    atem_audio["tc_fixed"] = True
+                notes.append(f"A1 (stereo mix): the ATEM's sound on {a1_angle}, moved {move:+d} frame(s) to line up with the mixer")
+            else:
+                notes.append(f"A1 (stereo mix): the ATEM's sound on {a1_angle}, {move:+d} frame(s) off the mixer "
+                             "(not moved: it's a picture angle)")
+        else:
+            notes.append("The ATEM's sound didn't match the mixer: A1 not set from the ATEM — check the stereo track")
+
     origin = min(c["in_f"] for c in clips)
 
     def sec(frames) -> float:
@@ -401,75 +571,32 @@ def build_day(st: Dict[str, str]) -> dict:
     say(f"Cameras: {len(clips)} clip(s) on {angles}" + (f"; left out cameras {left_out}" if left_out else "")
         + f"; {fps:.3f} fps; multicam starts {_c.frames_to_tc(origin, fps, drop)}")
 
-    # the mixer
-    mics, mixer = [], {"ltc_channel": ltc_ch, "roles": {str(k): v for k, v in roles.items()},
-                       "shift_frames": shift, "takes": []}
-    takes = find_takes(folder)
-    if takes and roles:
-        bad = [a for a in roles.values() if a not in angles]
-        if bad:
-            raise RuntimeError(f"ROLES names angle(s) {bad} that no camera folder makes (angles: {angles})")
-    mixer["not_this_shoot"] = []
-    slack = 60 / float(fd)                              # a minute either side of the cameras
-    for i, take in enumerate(takes, 1):
-        phase(f"Looking for timecode on mixer take {i}/{len(takes)} ({take['take']})")
-        ch, q = find_ltc(take, ltc_ch, fd)
-        if ch is None:
-            mixer["not_this_shoot"].append({"take": take["take"], "why": "no timecode"})
-            continue
-        if q["end"] < origin - slack or q["start"] > origin + length + slack:
-            mixer["not_this_shoot"].append({"take": take["take"], "why": "not during the cameras",
-                                            "tc": _c.frames_to_tc(int(q["start"]), fps, drop)})
-            continue
-        phase(f"Reading timecode on mixer take {take['take']} (channel {ch})")
-        res = take_ltc(take, ch, fd)
-        t = {"take": take["take"], "ltc_channel": ch, "_span": (q["start"], q["end"]), "coverage": round(res.get("coverage", 0.0), 3),
-             "drift_ppm": None if res.get("drift_ppm") is None else round(res["drift_ppm"], 1),
-             "pieces": len(res["pieces"]), "skips": [], "error": res.get("error")}
-        if not res["pieces"]:
-            t["error"] = t["error"] or "no readable timecode"
-            say(f"   ✗ take {take['take']}: {t['error']} — its mics are left out (the cut uses camera audio there)")
-            mixer["takes"].append(t)
-            continue
+    mics = []
+    for take, t, res, take_roles in readings:
         rate = res["rate"]
-        for s in res["skips"]:
-            at = (s["tc_after"] - origin) * float(fd)          # where the new time starts in the multicam
-            t["skips"].append({"mc_sec": round(at, 3), "lost_sec": round(s["lost_sec"], 3)})
-        if take.get("poly"):
-            t["error"] = "one multichannel file per take: Transcribe can't read one channel of it yet"
-            say(f"   ✗ take {take['take']}: {t['error']} — its mics are left out")
-            mixer["takes"].append(t)
-            continue
-        for mch, angle in sorted(roles.items()):
+        for sk in res["skips"]:
+            at = (sk["tc_after"] - origin) * float(fd)          # where the new time starts in the multicam
+            t["skips"].append({"mc_sec": round(at, 3), "lost_sec": round(sk["lost_sec"], 3)})
+        for mch, angle in sorted(take_roles.items()):
             path = take["files"].get(mch)
             if not path:
                 say(f"   ⚠ take {take['take']}: no file for channel {mch} ({angle})")
                 continue
-            for p in res["pieces"]:
-                start_mc = (p["tc_from"] - origin + shift) * float(fd)          # true time of the piece's first sample
+            for k in range(len(res["pieces"])):
+                tc0, p = place(res, k)
+                start_mc = (tc0 - origin) * float(fd)          # true time of the piece's first sample
                 f_from, f_to = p["file_from"] / rate, p["file_to"] / rate
                 mics.append({"name": os.path.basename(path), "angle": angle, "path": path,
                              "file_zero_sec": round(start_mc - f_from, 6),
                              "from_sec": round(start_mc, 6), "to_sec": round(start_mc + (f_to - f_from), 6),
                              "channels": 1, "take": take["take"], "mixer_channel": mch})
-        mixer["takes"].append(t)
-        say(f"   take {take['take']}: LTC on channel {ch}, {t['coverage']:.0%} readable, drift "
-            f"{'?' if t['drift_ppm'] is None else t['drift_ppm']} ppm, {t['pieces']} piece(s)"
-            + "".join(f"; SKIP at {s['mc_sec'] / 60:.2f} min ({s['lost_sec']:+.1f}s lost)" for s in t["skips"]))
+        if t["skips"]:
+            say(f"   take {take['take']}: " + "; ".join(f"SKIP at {x['mc_sec'] / 60:.2f} min ({x['lost_sec']:+.1f}s lost)"
+                                                     for x in t["skips"]) + (" — A1 (the ATEM) covers it" if a1_angle else ""))
     if mixer["not_this_shoot"]:
         nt = mixer["not_this_shoot"]
         say(f"   {len(nt)} mixer take(s) not from this shoot, left out: "
             + ", ".join(f"{t['take']} ({t['why']}{' ' + t['tc'] if t.get('tc') else ''})" for t in nt))
-    used = [t for t in mixer["takes"] if not t.get("error")]
-    spans = sorted((t["_span"][0], t["_span"][1], t["take"]) for t in mixer["takes"] if t.get("_span"))
-    for (a0, a1, an), (b0, b1, bn) in zip(spans, spans[1:]):
-        if b0 < a1:
-            notes.append(f"Mixer takes {an} and {bn} cover the same time of day: from different days? "
-                         "(timecode has no date — one day per folder)")
-    for t in mixer["takes"]:
-        t.pop("_span", None)
-    if used and not roles:
-        say(f"   ⚠ {len(used)} mixer take(s) with timecode but no ROLES (which channel is whose mic): using camera audio")
     if mics:
         for m in mics:                                  # the multicam ends with its cameras: mics past it are cut there
             m["to_sec"] = min(m["to_sec"], sec(length))
@@ -484,7 +611,7 @@ def build_day(st: Dict[str, str]) -> dict:
            "start_tc": _c.frames_to_tc(origin, fps, drop), "mixer": mixer,
            "atem": [{"input": c["cam"], "path": c["path"], "name": c["name"]} for c in aside],
            "picture_check": check and {k: v for k, v in check.items() if k != "atem_used"},
-           "notes": notes}
+           "notes": notes, "a1_angle": a1_angle}
     # the day's audio, as prepare_multicam.pick_audio: mic WAVs, else Camera 1's own sound
     day["camera_audio_angles"] = sorted({c["angle"] for c in cams}, key=lambda a: (len(a), a))
     day["audio_source"], day["wav_mics"] = "wav", len(mics)

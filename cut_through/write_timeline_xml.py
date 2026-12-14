@@ -134,6 +134,7 @@ LAST_MIC_PIECES = []                   # mic WAV pieces for the import to append
 # headless (prepare_folder.py): the mixer's mic pieces from the day file, for a multicam the morning
 # Build made from the cameras alone (no WAVs inside it). Build sets it; [] / None = read the multicam.
 DAY_MICS = None
+DAY_A1 = None                          # headless: the angle carrying the stereo mix (the ATEM's sound on the slate angle)
 
 
 VIDEO_EXTS = {".mp4", ".mov", ".mxf", ".m4v", ".avi", ".mts", ".m2ts", ".braw", ".crm", ".r3d", ".mkv"}
@@ -391,7 +392,7 @@ def main(argv=None) -> list:
     # the angle Prep picked as the audio (plan audio.angle; angles may be named "Angle 1", not "Camera 1")
     angle_names = re.findall(r'<mc-angle [^>]*name="([^"]+)"', resources)
     cam_audio = [(p.get("audio") or {}) for _, p in jobs if (p.get("audio") or {}).get("source") == "camera"]
-    atem_angle = (cam_audio[0].get("angle") if cam_audio else None) or "Camera 1"
+    atem_angle = (cam_audio[0].get("angle") if cam_audio else None) or DAY_A1 or "Camera 1"
     if cam_audio and atem_angle not in angle_names:
         raise SystemExit(f"the plan's audio is {atem_angle!r}'s camera audio, but the multicam's angles are "
                          f"{angle_names} — the cut would be silent (rerun Prep, then Plan)")
