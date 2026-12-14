@@ -648,7 +648,8 @@ function createCutThrough(opts) {
     const saved = s.project ? (mcKey() in proj ? proj[mcKey()] : (p.slateAngles || {})[s.project]) : undefined;
     if (saved === '') return null;                     // turned off
     if (saved && angles.includes(saved)) return saved;
-    return angles.find((a) => /slate/i.test(a)) || null;
+    // a folder run names angles by camera: the slate is always ATEM input 6 = Camera 6 (Jordan 2026-12-14)
+    return angles.find((a) => /slate/i.test(a)) || (s.day && s.day.source === 'folder' && angles.includes('Camera 6') ? 'Camera 6' : null);
   }
 
   function setSlateAngle(angle) {
@@ -2099,7 +2100,7 @@ function createCutThrough(opts) {
    * a pause and to tell solo from conversation). offsetSec: '' = work it out from the slate.
    * Earlier choices (tick, type, name) and plans stay with a video that comes back unchanged.
    */
-  async function findVideos({ offsetSec, firstCode, again = null, marks: newMarks = null, spans: newSpans, noSlate = false } = {}) {
+  async function findVideos({ offsetSec, firstCode, again = null, marks: newMarks = null, spans: newSpans, noSlate = false, requireLpos = false } = {}) {
     if (s.busy) throw new Error(`${s.busy} is still running`);
     if (isNarration(s.day)) throw new Error('Narration splits by chapter: load the manuscript instead');
     needRunFolder();
@@ -2114,6 +2115,8 @@ function createCutThrough(opts) {
     // again, so rows added since (another day on the same times of day) can't change every code
     // noSlate: skip LPOS's slate log (a background run naming videos from the Camera 6 read alone)
     const lp = again ? (again.lpos || null) : noSlate ? null : settings().lposProject;
+    // a background run naming videos from LPOS alone: no linked LPOS project is a failed read, not "no slate"
+    if (requireLpos && !again && !noSlate && !lp) throw new Error(`${s.project || 'this Resolve project'} isn't linked to an LPOS project`);
     let notes = [];
     let first = '';
     let offset;

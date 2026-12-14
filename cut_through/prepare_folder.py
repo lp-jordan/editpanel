@@ -428,6 +428,16 @@ def build_day(st: Dict[str, str]) -> dict:
     fd = min((c["fd"] for c in basis), key=lambda f: sum(1 for c in basis if c["fd"] != f))   # the most common
     if len(rates) > 1:
         say(f"   ⚠ mixed frame rates {rates}: using {fd}")
+        # a clip at another rate (B-roll, a slow-mo take) can't sit in this multicam: its timecode in this
+        # timebase lands hours away (Jason Huggins 2026-12-14: two 59.94 A CAM clips put the multicam at 26 h)
+        off = [c for c in probed if c["fd"] != fd]
+        for c in off:
+            notes.append(f"{os.path.relpath(c['path'], folder)}: {1 / float(c['fd']):.2f} fps, not the shoot's "
+                         f"{1 / float(fd):.3f}: left out")
+        probed = [c for c in probed if c["fd"] == fd]
+        cards = [c for c in probed if not c["atem"]]
+        atem = [c for c in probed if c["atem"]]
+        basis = cards or atem
     fps = 1 / float(fd)
     for c in probed:
         c["in_f"] = _c.tc_to_frames(c["tc"], 1 / float(c["fd"]))

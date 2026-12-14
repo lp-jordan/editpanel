@@ -455,7 +455,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
           notes.push(`Slate log not read (${why(lposErr).replace(/^Slate read, but Find videos failed: /, '')}): named from the Camera 6 read`);
         } else if (visualErr) {
           try {
-            snap = await eng.findVideos({});
+            snap = await eng.findVideos({ requireLpos: true });
           } catch (err) {
             throw stop(`Camera 6: ${why(visualErr)}; LPOS: ${why(err)}`);
           }
@@ -463,7 +463,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
         }
       } else {
         try {
-          snap = await eng.findVideos({});
+          snap = await eng.findVideos({ requireLpos: true });
         } catch (err) {
           throw stop(`LPOS: ${why(err)}; no Camera 6`);
         }
