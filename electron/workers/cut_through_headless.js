@@ -115,8 +115,8 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
   function guardIdle() { if (running) throw new Error('A background run is going — stop it first'); }
 
   /** One run: a folder, its label, the Resolve project it's built into, and Prep/Plan settings. */
-  function add({ folder, label, project, roles = {}, ltcChannel = 7, shiftFrames = 0, delivery = '', direction = '', waitForIngest = true } = {}) {
-    guardIdle();
+  function add({ folder, label, project, roles = {}, ltcChannel = 7, shiftFrames = 0, delivery = '', direction = '', waitForIngest = true,
+    waitForCards = false } = {}) {
     const dir = String(folder || '').trim();
     if (!dir || !fs.existsSync(dir)) throw new Error('Pick the shoot folder');
     if (!project) throw new Error('Open the Resolve project this shoot is built into first');
@@ -131,6 +131,8 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
     const it = { folder: dir, label: name, project, roles: clean, ltcChannel: Number(ltcChannel) || 7,
       shiftFrames: Number(shiftFrames) || 0, delivery: String(delivery || ''), direction: String(direction || '').slice(0, 4000),
       waitForIngest: waitForIngest !== false,
+      // started from card ingest (step 6): wait for that copy to finish, not for 10 quiet minutes
+      waitForCards: Boolean(waitForCards),
       status: 'queued', phase: null, done: {}, error: null, result: null, addedAt: now() };
     eng.saveHeadless(name, it);
     q.items.push(it);
@@ -169,6 +171,23 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
       it.result = { ...(it.result || {}), waiting: { files: s.files, gb: Math.round(s.bytes / 1e8) / 10, quietFor: Math.floor(quietFor) } };
       emit();
       if (s.files && !s.copying && quietFor >= quietMin) return;
+      await sleep(30 * 1000);
+    }
+  }
+
+  /** Started from card ingest: wait while the cards copy, then while anything is still being copied in. */
+  async function waitCards(it) {
+    for (;;) {
+      if (stopping) throw new Error('stopped');
+      const s = scanFolder(it.folder);
+      it.result = { ...(it.result || {}), waiting: { files: s.files, gb: Math.round(s.bytes / 1e8) / 10, cards: true } };
+      emit();
+      const ing = eng.ingestState ? eng.ingestState() : null;
+      if (ing === 'canceled') throw new Error('Card ingest was canceled');
+      if (ing !== 'running' && !s.copying) {
+        if (!s.files) throw new Error('The shoot folder is empty');
+        return;
+      }
       await sleep(30 * 1000);
     }
   }
@@ -215,6 +234,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
           changed();
         }
       }
+      if (q.items.some((it) => it.status === 'queued')) return;   // a shoot added meanwhile goes first
       if (q.items.some((it) => it.status === 'planning') && !stopping) await sleep(BATCH_WAIT_MS);
     }
   }
@@ -250,7 +270,8 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
     current = { label: it.label, phase };
     changed();
     if (phase === 'wait') {
-      if (it.waitForIngest === false) {            // footage already in: start now
+      if (it.waitForCards) await waitCards(it);
+      else if (it.waitForIngest === false) {       // footage already in: start now
         if (!scanFolder(it.folder).files) throw new Error('The shoot folder is empty');
       } else await waitQuiet(it);
     } else if (phase === 'prep') {
@@ -330,6 +351,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
   async function loop() {
     try {
       // one run all the way through before the next: the first shoot is ready first
+      do {
       for (const it of q.items) {
         if (stopping) break;
         if (['failed', 'ready', 'approve', 'planning'].includes(it.status)) continue;
@@ -353,6 +375,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
         }
       }
       await collectAll();
+      } while (!stopping && q.items.some((it) => it.status === 'queued'));
     } finally {
       const wasStopped = stopping;
       running = false;

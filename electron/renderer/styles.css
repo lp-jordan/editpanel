@@ -5484,3 +5484,5 @@ button.status-bar-chip-btn:disabled {
 .ih-file-state { color: var(--text-muted); white-space: nowrap; }
 .ih-file-failed .ih-file-state, .ih-file-unfinalized .ih-file-state { color: var(--danger); }
 .ih-file-path { color: var(--text-dim); font-size: 0.7rem; }
+
+.ci-autocut { display: inline-flex; align-items: center; gap: 6px; margin-right: auto; font-size: 12px; }

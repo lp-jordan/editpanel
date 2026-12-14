@@ -238,6 +238,7 @@ function createCutThrough(opts) {
     desktopDir = path.join(os.homedir(), 'Desktop'),  // where runs before 1.2.94 left their files
     filesDir = path.join(os.homedir(), 'Documents', 'Cut-through'),  // default home of run files
     onQueueEnded = null,           // ({ project, total, ready, failed }) => void: the multicam queue reached the end
+    ingestState = () => null,      // () => card ingest's state ('running' | 'done' | 'canceled' | null)
     onHeadlessEnded = null,        // ({ total, ready, failed }) => void: the overnight runs reached the end
     onBatchEnded = null,           // ({ label, videos, minutes, counts, … }) => void: a queued batch has ended; also turns on the queue watch
     onStepFinished = null          // ({ step, status, label, multicam, project, error, videos }) => void: a step ended (LPOS /editing)
@@ -2849,7 +2850,7 @@ function createCutThrough(opts) {
   headless = createHeadless({
     eng: {
       snapshot, select, runPrep, runTranscribe, readSlate, findVideos, planVideos, cancel,
-      prepareBatch, submitBatch, refreshBatch,
+      prepareBatch, submitBatch, refreshBatch, ingestState,
       busy: () => s.busy,
       holdProject: (on) => { projectHeld = Boolean(on); if (!on) applyPendingProject(); },
       // a run belongs to the Resolve project it's built into; its files go in that project's run folder
@@ -2985,6 +2986,12 @@ function createCutThrough(opts) {
     headlessRun: () => { headless.run(); return snapshot(); },
     headlessStop: () => { headless.stop(); return snapshot(); },
     headlessApprove: (a) => { headless.approve(a); return snapshot(); },
+    // card ingest's "Start cut-through when done": the shoot waits for the copy, then runs (joins a run that's going)
+    headlessFromIngest: (a) => {
+      headless.add({ ...a, waitForIngest: true, waitForCards: true });
+      if (!headless.isRunning()) headless.run();
+      return snapshot();
+    },
     headlessWhenIdle: () => headless.whenIdle(),
     scanFolder: ({ folder } = {}) => scanFolder(String(folder || '')),
     listMulticams,

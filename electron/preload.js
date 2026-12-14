@@ -224,6 +224,7 @@ contextBridge.exposeInMainWorld('cutThroughAPI', {
   headlessRemove: (label) => ipcRenderer.invoke('cut-through:headless-remove', { label }),
   headlessRun: () => ipcRenderer.invoke('cut-through:headless-run'),
   headlessApprove: (payload) => ipcRenderer.invoke('cut-through:headless-approve', payload),
+  headlessFromIngest: (payload) => ipcRenderer.invoke('cut-through:headless-from-ingest', payload),
   headlessStop: () => ipcRenderer.invoke('cut-through:headless-stop'),
   scanFolder: (folder) => ipcRenderer.invoke('cut-through:scan-folder', { folder }),
   updateSettings: (patch) => ipcRenderer.invoke('cut-through:settings', patch),

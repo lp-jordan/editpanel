@@ -2798,6 +2798,7 @@ app.whenReady().then(() => {
 
   cutThrough = createCutThrough({
     sendWorkerRequest,
+    ingestState: () => { const r = cardIngest && cardIngest.snapshot(); return r ? r.state : null; },
     broadcast: (channel, payload) => BrowserWindow.getAllWindows().forEach(w => w.webContents.send(channel, payload)),
     getPrefs: () => controlPlane.getPreferences(),
     setPrefs: (patch) => controlPlane.setPreferences(patch),
@@ -3866,6 +3867,7 @@ app.whenReady().then(() => {
   ipcMain.handle('cut-through:headless-add', ctCall((a) => cutThrough.headlessAdd(a)));
   ipcMain.handle('cut-through:headless-remove', ctCall((a) => cutThrough.headlessRemove(a)));
   ipcMain.handle('cut-through:headless-run', ctCall(() => cutThrough.headlessRun()));
+  ipcMain.handle('cut-through:headless-from-ingest', ctCall((a) => cutThrough.headlessFromIngest(a)));
   ipcMain.handle('cut-through:headless-approve', ctCall((a) => cutThrough.headlessApprove(a)));
   ipcMain.handle('cut-through:headless-stop', ctCall(() => cutThrough.headlessStop()));
   ipcMain.handle('cut-through:scan-folder', ctCall((a) => cutThrough.scanFolder(a)));

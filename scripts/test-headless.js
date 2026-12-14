@@ -199,6 +199,45 @@ for (const [rel, bytes] of [['CAM 1/A001.MXF', 10], ['CAM 2/B001.MP4', 10], ['CA
   assert.strictEqual(it5.result.planned, 2);
   console.log('✓ over $6: the run waits for an OK, Approve sends the batch and collects it');
 
+  // ── from card ingest: waits for the copy (not 10 quiet minutes), and a shoot added mid-run joins it ──
+  prefs.cutThrough.headless.items = [];
+  fs.rmSync(f.day, { force: true });
+  fs.rmSync(f.videos, { force: true });
+  videos = [{ id: 'v01', code: 'J0301', include: true }];
+  batch = null;
+  estimate = 1;
+  let ingest = 'running';
+  let checks = 0;
+  eng.ingestState = () => ingest;
+  const shoot2 = path.join(TMP, 'shoot2');
+  fs.mkdirSync(shoot2, { recursive: true });
+  fs.writeFileSync(path.join(shoot2, 'A001.MXF'), Buffer.alloc(3));
+  let h6;
+  h6 = createHeadless({ eng, getPrefs: () => prefs, setPrefs: (p) => { prefs = { ...prefs, ...p }; }, emit: () => {}, now: () => clock,
+    sleep: async () => {
+      checks += 1;
+      if (checks === 2) h6.add({ folder: shoot2, project: 'ProjA', label: 'Second', waitForIngest: false });   // a second shoot mid-run
+      if (checks === 3) ingest = 'done';
+    } });
+  h6.add({ folder: shoot, project: 'ProjA', label: 'FromCards', waitForCards: true });
+  h6.run();
+  await h6.whenIdle();
+  const [c1, c2] = prefs.cutThrough.headless.items;
+  assert.strictEqual(c1.status, 'ready', c1.error);
+  assert.ok(checks >= 3, 'waited while the cards copied');
+  assert.strictEqual(c2.label, 'Second');
+  assert.strictEqual(c2.status, 'ready', c2.error);
+  ingest = 'canceled';
+  prefs.cutThrough.headless.items = [];
+  fs.rmSync(f.day, { force: true });
+  const h7 = createHeadless({ eng, getPrefs: () => prefs, setPrefs: (p) => { prefs = { ...prefs, ...p }; }, emit: () => {}, now: () => clock, sleep: async () => {} });
+  h7.add({ folder: shoot, project: 'ProjA', label: 'Canceled', waitForCards: true });
+  h7.run();
+  await h7.whenIdle();
+  assert.strictEqual(prefs.cutThrough.headless.items[0].status, 'failed');
+  assert.ok(/canceled/.test(prefs.cutThrough.headless.items[0].error));
+  console.log('✓ from card ingest: waits for the copy, a shoot added mid-run joins, a canceled ingest stops it');
+
   fs.rmSync(TMP, { recursive: true, force: true });
   console.log('all passed');
 })().catch((err) => { console.error(err); process.exit(1); });

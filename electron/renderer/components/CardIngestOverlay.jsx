@@ -95,6 +95,23 @@ const CI_NO_ROUTES = {};
 const ciParent = (p) => (p || '').replace(/[\\/][^\\/]*$/, '');
 const ciBase = (p) => (p || '').split(/[\\/]/).filter(Boolean).pop() || p;
 
+// The shoot folder a cut-through run reads: the folder above the card folders (A CAM, CAM 1, AUDIO, 4K…)
+const CI_CARD_DIR_RE = /^(?:[A-D]\s*[-_ ]?\s*CAM|CAM\s*\d+|AUDIO|SOUND|MIXER|4K|HD|UHD|ATEM|STILLS|PHOTOS)$/i;
+function ciShootFolder(paths) {
+  const split = (p) => String(p || '').replace(/[\\/]+$/, '').split(/[\\/]/);
+  const parts = paths.filter(Boolean).map(split);
+  if (!parts.length) return '';
+  let common = parts[0];
+  for (const p of parts.slice(1)) {
+    let i = 0;
+    while (i < common.length && i < p.length && common[i].toLowerCase() === p[i].toLowerCase()) i += 1;
+    common = common.slice(0, i);
+  }
+  while (common.length > 1 && CI_CARD_DIR_RE.test(common[common.length - 1].trim())) common = common.slice(0, -1);
+  const sep = String(paths.find(Boolean)).includes('\\') ? '\\' : '/';
+  return common.join(sep);
+}
+
 function CardIngestOverlay({ open, onClose, resolveConnected, resolveProject, onLog }) {
   const [cards, setCards]       = React.useState([]);
   const [dests, setDests]       = React.useState({});      // root → folder
@@ -114,6 +131,8 @@ function CardIngestOverlay({ open, onClose, resolveConnected, resolveProject, on
     try { return localStorage.getItem('cardIngest.view') === 'grid' ? 'grid' : 'list'; } catch (_) { return 'list'; }
   });
   const [starting, setStarting] = React.useState(false);
+  const [autoCut, setAutoCut]   = React.useState(() => localStorage.getItem('ciAutoCut') === '1');
+  const [cutFolder, setCutFolder] = React.useState('');    // '' = the folder above the card folders
   const [error, setError]       = React.useState(null);
   const checkSeq = React.useRef(0);
   const [recheck, setRecheck]   = React.useState(0);
@@ -383,6 +402,14 @@ function CardIngestOverlay({ open, onClose, resolveConnected, resolveProject, on
   const startFiles = startable.reduce((s, r) => s + effective(r).toCopy, 0);
   const startBytes = startable.reduce((s, r) => s + effective(r).toCopyBytes, 0);
 
+  const shootFolder = cutFolder || ciShootFolder(startable.map(r => dests[r.root]));
+  const canAutoCut = Boolean(resolveConnected && resolveProject && shootFolder);
+
+  async function pickCutFolder() {
+    const res = await window.dialogAPI?.pickFolder();
+    if (res && !res.canceled && res.folderPath) setCutFolder(res.folderPath);
+  }
+
   async function handleStart() {
     if (starting || startable.length === 0 || missingDest) return;
     setStarting(true);
@@ -396,7 +423,14 @@ function CardIngestOverlay({ open, onClose, resolveConnected, resolveProject, on
         routes: routesFor(r.root)
       })));
       if (!res?.ok) setError(res?.error || 'Could not start the ingest');
-      else setRun(res.run);
+      else {
+        setRun(res.run);
+        if (autoCut && canAutoCut) {
+          const ct = await window.cutThroughAPI.headlessFromIngest({ folder: shootFolder, project: resolveProject });
+          if (!ct?.ok) setError(`Cut-through not started: ${ct?.error || 'unknown error'}`);
+          else onLog?.(`Cut-through will start on ${shootFolder} when the ingest finishes`);
+        }
+      }
     } finally {
       setStarting(false);
     }
@@ -942,6 +976,22 @@ function CardIngestOverlay({ open, onClose, resolveConnected, resolveProject, on
                 {missingDest ? 'Choose a destination for each card'
                   : `${startable.length} card${startable.length !== 1 ? 's' : ''} · ${startFiles} file${startFiles !== 1 ? 's' : ''} · ${ciBytes(startBytes)}`}
               </span>
+            )}
+            {startable.length > 0 && (
+              <label className="ci-autocut" title={canAutoCut ? shootFolder : 'Open the Resolve project first'}>
+                <input
+                  type="checkbox"
+                  checked={autoCut && canAutoCut}
+                  disabled={!canAutoCut}
+                  onChange={(e) => { setAutoCut(e.target.checked); localStorage.setItem('ciAutoCut', e.target.checked ? '1' : '0'); }}
+                />
+                Start cut-through when done
+                {autoCut && canAutoCut && (
+                  <button type="button" className="btn ghost small" onClick={pickCutFolder}>
+                    {shootFolder.split(/[\\/]/).pop() || shootFolder}
+                  </button>
+                )}
+              </label>
             )}
             <button
               className="btn ghost"
