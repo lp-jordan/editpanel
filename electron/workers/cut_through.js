@@ -2025,7 +2025,7 @@ function createCutThrough(opts) {
    * a pause and to tell solo from conversation). offsetSec: '' = work it out from the slate.
    * Earlier choices (tick, type, name) and plans stay with a video that comes back unchanged.
    */
-  async function findVideos({ offsetSec, firstCode, again = null, marks: newMarks = null, spans: newSpans } = {}) {
+  async function findVideos({ offsetSec, firstCode, again = null, marks: newMarks = null, spans: newSpans, noSlate = false } = {}) {
     if (s.busy) throw new Error(`${s.busy} is still running`);
     if (isNarration(s.day)) throw new Error('Narration splits by chapter: load the manuscript instead');
     needRunFolder();
@@ -2038,7 +2038,8 @@ function createCutThrough(opts) {
     if (ended && ended.id && ended.status === 'ended' && !ended.collected) throw new Error('The last batch has ended: Collect it first');
     // again = the last Find's saved slate notes + offset (Join / Split): the LPOS slate is not read
     // again, so rows added since (another day on the same times of day) can't change every code
-    const lp = again ? (again.lpos || null) : settings().lposProject;
+    // noSlate: skip LPOS's slate log (a background run naming videos from the Camera 6 read alone)
+    const lp = again ? (again.lpos || null) : noSlate ? null : settings().lposProject;
     let notes = [];
     let first = '';
     let offset;

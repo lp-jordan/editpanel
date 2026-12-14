@@ -285,13 +285,39 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
       snap = await eng.runTranscribe({});
       if (snap.steps.transcribe.status !== 'done') throw new Error(snap.steps.transcribe.error || `Transcribe ${snap.steps.transcribe.status}`);
     } else if (phase === 'videos') {
-      // the one stop before Plan (Jordan 2026-12-14): a slate that can't be read would leave every video to
-      // rename by hand — better to connect LPOS and Run again (Prep and Transcribe are kept)
-      const notes = [...((it.result && it.result.notes) || [])].filter((x) => !/no slate code/.test(x));
-      try {
-        snap = snap.slateAngle ? await eng.readSlate({ useClaude: false }) : await eng.findVideos({});
-      } catch (err) {
-        throw new Error(`Slate log not read (${(err && err.message) || err}): connect LPOS, then Run again — Prep and Transcribe are kept`);
+      // two slate sources: LPOS's slate log and the Camera 6 read. Either one names the videos; the run
+      // stops only when both fail (Jordan 2026-12-14) — renaming every video by hand is worse than Run again
+      const notes = [...((it.result && it.result.notes) || [])].filter((x) => !/no slate code|^Slate (log|angle) not read/.test(x));
+      const why = (err) => (err && err.message) || String(err);
+      const stop = (detail) => new Error(`Slate not read (${detail}): connect LPOS, then Run again — Prep and Transcribe are kept`);
+      if (snap.slateAngle) {
+        let visualErr = null;
+        let lposErr = null;
+        try {
+          snap = await eng.readSlate({ useClaude: false });            // the picture read, then Find videos with LPOS's log
+        } catch (err) {
+          if (/^Slate read, but Find videos failed/.test(why(err))) lposErr = err; else visualErr = err;
+        }
+        if (lposErr) {
+          // the picture was read: name the videos from it alone
+          snap = await eng.findVideos({ noSlate: true });
+          const named = ((snap.videos && snap.videos.videos) || []).some((v) => v.code);
+          if (!named) throw stop(`LPOS: ${why(lposErr).replace(/^Slate read, but Find videos failed: /, '')}; Camera 6 read found no codes`);
+          notes.push(`Slate log not read (${why(lposErr).replace(/^Slate read, but Find videos failed: /, '')}): named from the Camera 6 read`);
+        } else if (visualErr) {
+          try {
+            snap = await eng.findVideos({});
+          } catch (err) {
+            throw stop(`Camera 6: ${why(visualErr)}; LPOS: ${why(err)}`);
+          }
+          notes.push(`Slate angle not read (${why(visualErr)}): named from the LPOS slate log`);
+        }
+      } else {
+        try {
+          snap = await eng.findVideos({});
+        } catch (err) {
+          throw stop(`LPOS: ${why(err)}; no Camera 6`);
+        }
       }
       const list = (snap.videos && snap.videos.videos) || [];
       if (!list.length) throw new Error('No videos found');

@@ -169,6 +169,38 @@ for (const [rel, bytes] of [['CAM 1/A001.MXF', 10], ['CAM 2/B001.MP4', 10], ['CA
   assert.ok(it4.result.notes.some((n) => /2 recordings with no slate code: named no-code_1/.test(n)), JSON.stringify(it4.result.notes));
   console.log('✓ slate unreadable: the run stops at Videos and picks up there; no-code videos are notes');
 
+  // ── two slate sources: LPOS fails → named from the Camera 6 read; Camera 6 fails → LPOS; both → stop ──
+  const realSnapshot = eng.snapshot;
+  eng.snapshot = () => snap({ slateAngle: 'Camera 6' });
+  const coded = () => { touch(f.videos); videos = [{ id: 'v01', code: 'J0301', include: true, plan: { status: 'planned' } }]; return snap({ slateAngle: 'Camera 6' }); };
+  const slateCase = async (label, readSlate, findVideos) => {
+    prefs.cutThrough.headless.items = [];
+    fs.rmSync(f.videos, { force: true });
+    eng.readSlate = readSlate;
+    eng.findVideos = findVideos;
+    const hs = createHeadless({ eng, getPrefs: () => prefs, setPrefs: (p) => { prefs = { ...prefs, ...p }; }, emit: () => {}, now: () => clock, sleep: async () => {} });
+    hs.add({ folder: shoot, project: 'ProjA', label, waitForIngest: false });
+    hs.run();
+    await hs.whenIdle();
+    return prefs.cutThrough.headless.items[0];
+  };
+  let sl = await slateCase('NoLposPic', async () => { throw new Error('Slate read, but Find videos failed: LPOS not connected'); },
+    async (a = {}) => { if (!a.noSlate) throw new Error('LPOS not connected'); return coded(); });
+  assert.strictEqual(sl.status, 'ready', sl.error);
+  assert.ok(sl.result.notes.some((n) => /named from the Camera 6 read/.test(n)), JSON.stringify(sl.result.notes));
+  sl = await slateCase('NoLposNoCodes', async () => { throw new Error('Slate read, but Find videos failed: LPOS not connected'); },
+    async () => { touch(f.videos); videos = [{ id: 'v01', code: null, include: true }]; return snap({ slateAngle: 'Camera 6' }); });
+  assert.strictEqual(sl.status, 'failed');
+  assert.ok(/Camera 6 read found no codes/.test(sl.error), sl.error);
+  sl = await slateCase('NoPic', async () => { throw new Error('No clips found for Camera 6 (run Prep again)'); }, async () => coded());
+  assert.strictEqual(sl.status, 'ready', sl.error);
+  assert.ok(sl.result.notes.some((n) => /named from the LPOS slate log/.test(n)), JSON.stringify(sl.result.notes));
+  sl = await slateCase('Neither', async () => { throw new Error('No clips found for Camera 6'); }, async () => { throw new Error('LPOS not connected'); });
+  assert.strictEqual(sl.status, 'failed');
+  assert.ok(/Camera 6: .*LPOS: LPOS not connected/.test(sl.error), sl.error);
+  eng.snapshot = realSnapshot;
+  console.log('✓ slate: either LPOS or the Camera 6 read names the videos; the run stops only when both fail');
+
   // ── Plan over $6: the run waits for an OK (other shoots carry on); Approve sends it ──
   prefs.cutThrough.headless.items = [];
   fs.rmSync(f.videos, { force: true });
