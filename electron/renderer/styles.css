@@ -5601,3 +5601,34 @@ button.status-bar-chip-btn:disabled {
 .cts-chev { display: inline-block; width: 10px; transition: transform 140ms ease; }
 .cts-chev.is-open { transform: rotate(90deg); }
 .cts-note-items { display: flex; flex-direction: column; gap: 3px; padding: 6px 0 2px 16px; font-size: 0.82rem; color: var(--text-muted); }
+
+/* ── Step by step in the Shoots screens' style (1.2.250) ── */
+.ct-page { max-width: 1080px; gap: 14px; }
+.ct-page .settings-input { padding: 8px 12px; font-size: 0.9rem; }
+.ct-page input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
+.ct-panel, .ct-step { padding: 16px 18px; gap: 10px; }
+.ct-step { transition: border-color 160ms ease; }
+.ct-step-head { gap: 12px; min-height: 34px; }
+.ct-step-dot { width: 11px; height: 11px; flex: none; border-radius: 999px; background: var(--border-strong); align-self: center; }
+.ct-step-dot.is-done { background: var(--success); }
+.ct-step-dot.is-running { background: var(--info); box-shadow: 0 0 0 4px var(--info-soft); }
+.ct-step-dot.is-failed { background: var(--danger); }
+.ct-step-dot.is-stale, .ct-step-dot.is-attention { background: var(--warning); }
+.ct-step-dot.is-canceled { background: transparent; border: 2px dashed var(--border-strong); }
+.ct-step-title { font-size: 0.95rem; }
+.ct-step-status { font-size: 0.84rem; color: var(--text-muted); }
+.ct-step.is-done .ct-step-status { color: var(--success); }
+.ct-step-body { padding-left: 23px; gap: 10px; }
+.ct-step.is-running { border-color: var(--info); }
+.ct-grid { display: flex; flex-direction: column; gap: 0; align-items: stretch; }
+.ct-row { display: grid; grid-template-columns: 130px minmax(0, 1fr); column-gap: 14px; align-items: center; padding: 8px 0; border-top: 1px solid var(--border); }
+.ct-row:first-child { border-top: 0; padding-top: 0; }
+.ct-row .ct-grid-label { font-size: 0.86rem; font-weight: 700; color: var(--text-strong); padding-top: 0; align-self: center; }
+.ct-row .ct-grid-value { min-height: 32px; color: var(--text-muted); }
+.ct-panel .cts-h { margin-bottom: 2px; }
+.cts-icon-btn.is-small { width: 30px; height: 30px; }
+.cts-icon-btn.is-active { border-color: var(--accent); color: var(--accent); }
+.ct-page .ct-project { font-size: 0.9rem; font-weight: 500; }
+.ct-page .ct-banner { border-radius: 999px; padding: 8px 16px; font-weight: 600; }
+.ct-page .ct-review { padding: 16px 18px; gap: 6px; border: 1px solid var(--border); background: var(--surface); }
+.ct-page .ct-review .ct-step.is-sub { padding: 8px 0 0; border-top: 1px solid var(--border); border-radius: 0; }

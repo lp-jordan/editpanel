@@ -230,12 +230,16 @@ const CTS_ICONS = {
   play: <path d="M7 5l11 7-11 7z" />,
   stop: <rect x="6" y="6" width="12" height="12" rx="1.5" />,
   trash: <><path d="M4 7h16M10 11v6M14 11v6" /><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3" /></>,
-  folder: <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+  folder: <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />,
+  more: <><circle cx="5" cy="12" r="1.2" /><circle cx="12" cy="12" r="1.2" /><circle cx="19" cy="12" r="1.2" /></>,
+  queue: <><path d="M4 6h16M4 12h16M4 18h10" /><path d="M17 16l3 2-3 2z" /></>,
+  gear: <><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></>
 };
-function CtsIconButton({ icon, label, onClick, disabled, primary }) {
+function CtsIconButton({ icon, label, onClick, disabled, primary, small, active, ...rest }) {
   return (
-    <button type="button" className={`cts-icon-btn${primary ? ' is-primary' : ''}`} aria-label={label} title={label} disabled={disabled} onClick={onClick}>
-      <svg width="16" height="16" viewBox="0 0 24 24" fill={icon === 'play' || icon === 'stop' ? 'currentColor' : 'none'} stroke="currentColor"
+    <button type="button" className={`cts-icon-btn${primary ? ' is-primary' : ''}${small ? ' is-small' : ''}${active ? ' is-active' : ''}`} aria-label={label} title={label}
+      disabled={disabled} onClick={onClick} {...rest}>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill={['play', 'stop', 'more'].includes(icon) ? 'currentColor' : 'none'} stroke="currentColor"
         strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{CTS_ICONS[icon]}</svg>
     </button>
   );

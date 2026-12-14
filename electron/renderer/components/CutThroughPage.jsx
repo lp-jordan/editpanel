@@ -105,10 +105,10 @@ function CtReport({ lines, live }) {
 /** One labelled row of a step's facts / options. Top level so typing in a row's input never remounts it. */
 function CtRow({ label, children }) {
   return (
-    <>
+    <div className="ct-row">
       <div className="ct-grid-label">{label}</div>
       <div className="ct-grid-value">{children}</div>
-    </>
+    </div>
   );
 }
 
@@ -126,8 +126,7 @@ function CtMenu({ items }) {
   if (!list.length) return null;
   return (
     <div className="ct-menu" ref={ref}>
-      <button type="button" className={`btn small ghost ct-menu-btn${open ? ' is-active' : ''}`} aria-haspopup="menu" aria-expanded={open}
-        aria-label="More" onClick={() => setOpen(!open)}>⋯</button>
+      <CtsIconButton icon="more" label="More" small active={open} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)} />
       {open && (
         <div className="ct-menu-list" role="menu">
           {list.map((it) => (
@@ -150,7 +149,7 @@ function CtStep({ n, title, status, statusText, need, actions, menu, progress, e
   return (
     <section className={`panel ct-step is-${status}${n == null ? ' is-sub' : ''}`}>
       <div className="ct-step-head">
-        {n != null && <span className={`ct-step-badge is-${status}`}>{status === 'done' ? '✓' : n}</span>}
+        {n != null && <span className={`ct-step-dot is-${status}`} aria-hidden="true" />}
         {foldable ? (
           <button type="button" className="ct-step-titles ct-step-toggle" aria-expanded={open} onClick={onToggle}>
             <h3 className="ct-step-title">{title}</h3>
@@ -1449,14 +1448,18 @@ function CutThroughPage({ connected }) {
 
   return (
     <div className="page-stack ct-page">
-      <div className="ct-head">
+      <div className="cts-head">
         <CtsIconButton icon="back" label="Shoots" onClick={() => setView('shoots')} />
-        <h2 className="section-title">Cut-through</h2>
-        <span className="tag ct-beta">Beta</span>
-        {ct.project && <span className="dim ct-project">{ct.project}</span>}
-        {!queue.items.length && !queueShown && (
-          <button type="button" className="btn small ghost ct-queue-open" disabled={!connected} onClick={() => setQueueShown(true)}>Queue</button>
+        <h2 className="section-title cts-grow">Step by step{ct.project ? <span className="dim ct-project"> · {ct.project}</span> : null}</h2>
+        {ct.busy ? <span className="cts-pill is-run">Working</span> : null}
+        {!queue.items.length && (
+          <CtsIconButton icon="queue" label="Queue" active={queueShown} disabled={!connected} onClick={() => setQueueShown(!queueShown)} />
         )}
+        <CtsIconButton icon="gear" label="Settings" active={settingsOpen} onClick={() => {
+          if (settingsOpen) { setSettingsOpen(false); return; }
+          setSettingsOpen(true);
+          setTimeout(() => { if (settingsRef.current) settingsRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 0);
+        }} />
       </div>
 
 
@@ -1486,8 +1489,9 @@ function CutThroughPage({ connected }) {
       {errors.setup && <div className="notice error">{errors.setup}</div>}
 
       <section className="panel ct-panel">
+        <h3 className="cts-h">Source</h3>
         <div className="ct-grid">
-          <CtRow label="Source">
+          <CtRow label="Multicam">
             {ct.mc
               ? <span className="ct-path" title={ct.mc}>{ct.mc} <span className="dim">· {ct.source === 'timeline' ? 'Audio timeline' : 'Multicam'}</span></span>
               : <span className="dim">{!connected ? 'Resolve not connected' : 'Nothing chosen'}</span>}
