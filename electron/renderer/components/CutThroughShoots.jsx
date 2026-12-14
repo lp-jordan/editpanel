@@ -1,0 +1,466 @@
+/*
+ * Cut-through screens (build plan step 8, mockup "Cut-through redesign", 2026-12-14):
+ *   CtShoots     — your shoots: one card per background shoot, 7 stage bars, Build all
+ *   CtNewShoot   — New cut-through: the footage, what's in it, audio (speakers), how to cut it
+ *   CtShoot      — one shoot: Running (stage rows) → Results (ready to build) → Review (built)
+ * The step-by-step page (CutThroughPage's classic view) stays one click away from each.
+ * Globals from CutThroughPage.jsx: CT_DELIVERY, ctWhen, ctDuration, ctMoney.
+ */
+
+const CTS_STAGES = [
+  ['wait', 'Ingest'], ['footage', 'Footage'], ['sync', 'Sync'], ['transcribe', 'Transcribe'],
+  ['videos', 'Videos'], ['plan', 'Plan'], ['build', 'Build']
+];
+
+/** Each stage of a shoot: done / run / need / fail / wait. Footage and Sync are both Prep. */
+function ctsStages(it, cur, buildAll) {
+  const done = it.done || {};
+  const live = cur && cur.label === it.label ? cur.phase : null;
+  const phaseOf = (k) => (k === 'footage' || k === 'sync' ? 'prep' : k);
+  return CTS_STAGES.map(([k, label]) => {
+    const ph = phaseOf(k);
+    let st = 'wait';
+    if (k === 'build') {
+      if (buildAll && buildAll.current === it.label) st = 'run';
+      else if (it.built && it.built.ok) st = 'done';
+      else if (it.built && !it.built.ok) st = 'fail';
+    } else if (done[ph]) st = 'done';
+    else if (live === ph) st = 'run';
+    else if (it.status === 'approve' && ph === 'plan') st = 'need';
+    else if (it.status === 'planning' && ph === 'plan') st = 'run';
+    else if (it.status === 'failed' && it.phase === ph) st = 'fail';
+    return { k, label, st };
+  });
+}
+
+/** The one-word state of a shoot (the pill). */
+function ctsPill(it, cur, buildAll, pct) {
+  if (buildAll && buildAll.current === it.label) return ['Building', 'run'];
+  if (it.status === 'running' && cur && cur.label === it.label) {
+    if (cur.phase === 'wait') return [it.waitForCards ? 'Ingesting' : 'Waiting for ingest', 'run'];
+    const name = { prep: 'Syncing', transcribe: 'Transcribing', videos: 'Finding videos', plan: 'Planning' }[cur.phase] || 'Working';
+    return [pct != null ? `${name} · ${Math.round(pct)}%` : name, 'run'];
+  }
+  if (it.status === 'planning') return ['Planning', 'run'];
+  if (it.status === 'approve') return ['Needs your OK', 'need'];
+  if (it.status === 'failed') return ['Stopped', 'fail'];
+  if (it.status === 'ready' && it.built && it.built.ok) return ['Ready to review', 'done'];
+  if (it.status === 'ready' && it.built) return ['Build failed', 'fail'];
+  if (it.status === 'ready') return ['Ready to build', 'ready'];
+  if (it.status === 'stopped') return ['Stopped', 'wait'];
+  return ['Queued', 'wait'];
+}
+
+/** The line under a shoot card. */
+function ctsDetail(it) {
+  const r = it.result || {};
+  if (it.status === 'failed' && it.error) return it.error;
+  if (it.status === 'approve') return it.error || 'Plan needs your OK';
+  if (it.built && it.built.ok) {
+    const c = it.built.check;
+    return `${it.built.videos} timeline${it.built.videos === 1 ? '' : 's'}${c ? ` · ${c.red} must fix · ${c.yellow} check · ${c.repeats} repeat` : ''}`;
+  }
+  if (it.built && it.built.error) return it.built.error;
+  if (r.waiting && !(it.done && it.done.wait)) return `${r.waiting.files} files · ${r.waiting.gb} GB${r.waiting.cards ? '' : ` · still ${r.waiting.quietFor} min`}`;
+  const bits = [];
+  if (r.videos != null) bits.push(`${r.videos} video${r.videos === 1 ? '' : 's'}`);
+  if (r.noCode) bits.push(`${r.noCode} with no code`);
+  if (r.batch === 'sent') bits.push('batch sent');
+  if (r.planned != null && it.status === 'ready') bits.push(`${r.planned} planned${r.failed ? ` · ${r.failed} failed` : ''}`);
+  if (r.notes && r.notes.length) bits.push(`${r.notes.length} note${r.notes.length === 1 ? '' : 's'}`);
+  return bits.join(' · ');
+}
+
+function CtsBars({ stages, pct }) {
+  return (
+    <div className="cts-bars" aria-label="Stages">
+      {stages.map((s) => (
+        <div key={s.k} className={`cts-bar is-${s.st}`}>
+          <i>{s.st === 'run' && pct != null && <b style={{ width: `${Math.round(pct)}%` }} />}</i>
+          <span>{s.label}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Live progress of the step the background run is on (Prep, Transcribe, Plan report a bar). */
+function ctsPct(headless, steps) {
+  const cur = headless && headless.current;
+  const st = cur && ['prep', 'transcribe', 'plan'].includes(cur.phase) ? steps[cur.phase] : null;
+  const p = st && st.status === 'running' ? (st.progress || {}) : null;
+  return p ? (p.overall ?? p.bar ?? null) : null;
+}
+
+// ── 2 · your shoots ─────────────────────────────────────────────────────────────────────────
+
+function CtShoots({ headless, steps, buildAll, project, busy, error, onNew, onOpen, onBuildAll, onRun, onStop, onStepByStep }) {
+  const items = (headless && headless.items) || [];
+  const running = Boolean(headless && headless.running);
+  const cur = headless && headless.current;
+  const pct = ctsPct(headless, steps);
+  const toBuild = items.filter((it) => it.status === 'ready' && !(it.built && it.built.ok) && it.project === project);
+  const waiting = items.filter((it) => ['queued', 'stopped', 'failed', 'waiting'].includes(it.status));
+  return (
+    <div className="cts-page">
+      <div className="cts-head">
+        <h2 className="section-title">Cut-through</h2>
+        <span className="tag ct-beta">Beta</span>
+        <span className="cts-grow" />
+        {buildAll && <span className="dim">Building {buildAll.current} · {buildAll.done + 1} of {buildAll.total}</span>}
+        {running
+          ? <button type="button" className="btn ghost" onClick={onStop}>Stop</button>
+          : waiting.length > 0 && <button type="button" className="btn ghost" disabled={busy || Boolean(buildAll)} onClick={onRun}>Run</button>}
+        {!running && !buildAll && toBuild.length > 0 && (
+          <button type="button" className="btn ghost" disabled={busy} onClick={onBuildAll}>Build all · {toBuild.length}</button>
+        )}
+        <button type="button" className="btn ghost" onClick={onStepByStep}>Step by step</button>
+        <button type="button" className="btn primary" onClick={onNew}>New cut-through</button>
+      </div>
+      {error && <div className="notice error">{error}</div>}
+      {!items.length && <div className="cts-empty dim">No shoots yet</div>}
+      <div className="cts-list">
+        {items.map((it) => {
+          const [pill, tone] = ctsPill(it, cur, buildAll, it.status === 'running' ? pct : null);
+          return (
+            <button key={`${it.project}/${it.label}`} type="button" className={`cts-card is-${tone}`} onClick={() => onOpen(it)}>
+              <div className="cts-card-top">
+                <div className="cts-card-name">
+                  <span className="cts-name">{it.label}</span>
+                  <span className="cts-where" title={it.folder}>{it.project} · {it.folder}</span>
+                </div>
+                <span className={`cts-pill is-${tone}`}>{pill}</span>
+              </div>
+              <CtsBars stages={ctsStages(it, cur, buildAll)} pct={it.status === 'running' ? pct : null} />
+              <span className={`cts-detail${it.status === 'failed' ? ' is-fail' : ''}`}>{ctsDetail(it)}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// ── 3 · New cut-through ─────────────────────────────────────────────────────────────────────
+
+const CTS_SPEAKERS = [['4', 'Camera 2'], ['5', 'Camera 3'], ['6', 'Camera 4']];   // the usual setup
+
+function CtNewShoot({ project, runFolder, onChooseRunFolder, onAdd, onBack, onMulticam, error: addError }) {
+  const api = window.cutThroughAPI;
+  const [folder, setFolder] = React.useState('');
+  const [scan, setScan] = React.useState(null);
+  const [error, setError] = React.useState(null);
+  const [label, setLabel] = React.useState('');
+  const [ltc, setLtc] = React.useState(7);
+  const [speakers, setSpeakers] = React.useState(CTS_SPEAKERS.map(([t, c]) => ({ track: t, cam: c })));
+  const [speakersOpen, setSpeakersOpen] = React.useState(false);
+  const [shift, setShift] = React.useState(0);
+  const [delivery, setDelivery] = React.useState('');
+  const [direction, setDirection] = React.useState('');
+  const [start, setStart] = React.useState('now');
+  async function pick() {
+    const r = await window.dialogAPI.pickFolder();
+    if (!r || r.canceled) return;
+    setFolder(r.folderPath);
+    setLabel((r.folderPath.split(/[\\/]/).filter(Boolean).pop() || '').replace(/[^A-Za-z0-9_-]+/g, '_'));
+    const res = await api.scanFolder(r.folderPath);
+    if (!res.ok) { setError(res.error); setScan(null); return; }
+    setError(null);
+    setScan(res.data);
+    if (res.data.channels.length && !res.data.channels.includes(7)) setLtc(res.data.channels[res.data.channels.length - 1]);
+    setStart(res.data.copying ? 'ingest' : 'now');
+  }
+  const cams = scan ? Object.keys(scan.cameras).map(Number).filter((n) => [1, 2, 3, 4].includes(n)).sort((a, b) => a - b) : [];
+  const atem = scan ? Object.keys(scan.atem || {}).map(Number).sort((a, b) => a - b) : [];
+  const usual = speakers.every((s, k) => s.track === CTS_SPEAKERS[k][0] && s.cam === CTS_SPEAKERS[k][1]);
+  const found = scan ? [
+    ...[1, 2, 3, 4].filter((n) => cams.includes(n) || atem.includes(n)).map((n) => [
+      `Camera ${n}`,
+      cams.includes(n) ? `${scan.cameras[n]} clip${scan.cameras[n] === 1 ? '' : 's'}${atem.includes(n) ? `, ATEM Camera ${n} behind it` : ''}` : `No card · ATEM Camera ${n}`,
+      cams.includes(n) ? 'Card' : 'ATEM only', cams.includes(n) ? 'ok' : 'info']),
+    ['Slate', scan.cameras[6] || atem.includes(6) ? 'ATEM Camera 6' : 'No Camera 6 · LPOS slate log only', scan.cameras[6] || atem.includes(6) ? 'Found' : 'Missing',
+      scan.cameras[6] || atem.includes(6) ? 'ok' : 'warn'],
+    ['Mixer', scan.takes ? `${scan.takes} take${scan.takes === 1 ? '' : 's'}${scan.channels.length ? ` · channels ${scan.channels.join(', ')}` : ''}` : 'No mixer takes',
+      scan.takes ? 'Found' : 'None', scan.takes ? 'ok' : 'warn'],
+    ...(scan.copying ? [['Copying', `${scan.copying} file${scan.copying === 1 ? '' : 's'} still copying`, 'Wait', 'warn']] : [])
+  ] : [];
+  // speaker rows → the run's roles: mixer channel → the camera on that person
+  const roles = usual ? {} : Object.fromEntries(speakers.filter((s) => s.track && s.track !== 'none').map((s) => [s.track, s.cam]));
+  const ready = Boolean(scan && label && project && runFolder);
+  return (
+    <div className="cts-page cts-narrow">
+      <div className="cts-head">
+        <button type="button" className="btn small ghost" onClick={onBack}>← Shoots</button>
+        <h2 className="section-title">New cut-through</h2>
+      </div>
+
+      <section className="panel cts-section">
+        <h3 className="cts-h">1 · Where's the footage?</h3>
+        <div className="cts-choice">
+          <button type="button" className="cts-choice-btn is-on" onClick={pick}>A shoot folder</button>
+          <button type="button" className="cts-choice-btn" onClick={onMulticam}>A multicam in Resolve</button>
+        </div>
+        {folder && <code className="cts-path" title={folder}>{folder}</code>}
+        {error && <div className="notice error">{error}</div>}
+      </section>
+
+      {scan && (
+        <>
+          <section className="panel cts-section">
+            <h3 className="cts-h">2 · What's in it</h3>
+            {found.map(([what, detail, tag, tone]) => (
+              <div key={what} className="cts-line">
+                <span className="cts-line-what">{what}</span>
+                <span className="cts-line-detail">{detail}</span>
+                <span className={`cts-tag is-${tone}`}>{tag}</span>
+              </div>
+            ))}
+          </section>
+
+          <section className="panel cts-section">
+            <h3 className="cts-h">3 · Audio</h3>
+            <div className="cts-line">
+              <span className="cts-line-what">Speakers</span>
+              <span className="cts-line-detail">{speakers.map((s, k) => `${k + 1}: ${s.track === 'none' ? 'no track' : `track ${s.track}`}, ${s.cam}`).join(' · ')}</span>
+              {usual && <span className="cts-tag is-ok">Usual setup</span>}
+              <button type="button" className="btn small ghost" onClick={() => setSpeakersOpen(!speakersOpen)}>{speakersOpen ? 'Done' : 'Change'}</button>
+            </div>
+            {speakersOpen && (
+              <div className="cts-speakers">
+                {speakers.map((s, k) => (
+                  <div key={k} className="cts-speaker">
+                    <span className="cts-line-what">Speaker {k + 1}</span>
+                    <label className="cts-mini">Track
+                      <select value={s.track} onChange={(e) => setSpeakers(speakers.map((x, j) => (j === k ? { ...x, track: e.target.value } : x)))}>
+                        {[...new Set([s.track, ...scan.channels.map(String), '4', '5', '6'])].filter((t) => t !== 'none' && t !== String(ltc)).map((t) => <option key={t} value={t}>{t}</option>)}
+                        <option value="none">None</option>
+                      </select>
+                    </label>
+                    <label className="cts-mini">Camera
+                      <select value={s.cam} onChange={(e) => setSpeakers(speakers.map((x, j) => (j === k ? { ...x, cam: e.target.value } : x)))}>
+                        {[1, 2, 3, 4].map((n) => <option key={n} value={`Camera ${n}`}>{n}</option>)}
+                      </select>
+                    </label>
+                  </div>
+                ))}
+                <div className="cts-speaker">
+                  <span className="cts-line-what">Timecode</span>
+                  <label className="cts-mini">Track
+                    <select value={ltc} onChange={(e) => setLtc(Number(e.target.value))}>
+                      {[...new Set([ltc, ...scan.channels])].map((c) => <option key={c} value={c}>{c}</option>)}
+                    </select>
+                  </label>
+                  <label className="cts-mini">Mic delay (frames)
+                    <input type="number" value={shift} onChange={(e) => setShift(e.target.value)} />
+                  </label>
+                </div>
+              </div>
+            )}
+          </section>
+
+          <section className="panel cts-section">
+            <h3 className="cts-h">4 · How to cut it</h3>
+            <div className="cts-two">
+              <label className="cts-field">Name
+                <input type="text" value={label} onChange={(e) => setLabel(e.target.value)} />
+              </label>
+              <label className="cts-field">Delivery
+                <select value={delivery} onChange={(e) => setDelivery(e.target.value)}>
+                  <option value="">Per video (from the slate)</option>
+                  {CT_DELIVERY.map(([k, t]) => <option key={k} value={k}>{t}</option>)}
+                </select>
+              </label>
+              <label className="cts-field">Start
+                <select value={start} onChange={(e) => setStart(e.target.value)}>
+                  <option value="now">Now, the footage is in</option>
+                  <option value="ingest">When copying stops</option>
+                </select>
+              </label>
+            </div>
+            <label className="cts-field">Direction (optional)
+              <textarea rows={2} value={direction} onChange={(e) => setDirection(e.target.value)} />
+            </label>
+          </section>
+        </>
+      )}
+
+      {addError && <div className="notice error">{addError}</div>}
+      <div className="cts-foot">
+        <span className="dim cts-grow">
+          {!project ? 'Open the Resolve project this shoot is built into' : !runFolder ? 'No run folder for this project' : `Into ${project}`}
+        </span>
+        {project && !runFolder && <button type="button" className="btn ghost" onClick={onChooseRunFolder}>Choose run folder</button>}
+        <button type="button" className="btn primary" disabled={!ready}
+          onClick={() => onAdd({ folder, label, project, roles, ltcChannel: ltc, shiftFrames: Number(shift) || 0, delivery, direction,
+            waitForIngest: start === 'ingest' })}>Start</button>
+      </div>
+    </div>
+  );
+}
+
+// ── 4–6 · one shoot: Running → Results → Review ─────────────────────────────────────────────
+
+function ctsStageDetail(it, k, buildAll) {
+  const r = it.result || {};
+  const done = it.done || {};
+  switch (k) {
+    case 'wait':
+      if (r.waiting) return `${r.waiting.files} files · ${r.waiting.gb} GB${done.wait ? '' : r.waiting.cards ? ' · cards copying' : ` · still ${r.waiting.quietFor} min`}`;
+      return it.waitForIngest === false ? 'Footage already in' : '';
+    case 'footage':
+      return done.prep ? `${r.noLtc ? `${r.noLtc} mixer take${r.noLtc === 1 ? '' : 's'} not this shoot · ` : ''}audio: ${r.audio || '—'}` : '';
+    case 'sync':
+      return done.prep ? `${r.skips ? `${r.skips} mixer skip${r.skips === 1 ? '' : 's'} · ` : ''}${(r.notes || []).filter((n) => !/slate|no-code|couldn't be planned/i.test(n)).length} note(s)` : '';
+    case 'transcribe':
+      return done.transcribe ? 'Done' : '';
+    case 'videos':
+      return r.videos != null ? `${r.videos} recording${r.videos === 1 ? '' : 's'}${r.noCode ? ` · ${r.noCode} named no-code_…` : ''}` : '';
+    case 'plan':
+      if (it.status === 'approve') return it.error || 'Needs your OK';
+      if (r.batch === 'sent') return `Batch sent${r.estimate != null ? ` · about ${ctMoney(r.estimate)}` : ''}`;
+      if (it.status === 'running' && it.phase === 'plan') return 'Pricing the batch';
+      return r.planned != null ? `${r.planned} of ${r.videos} planned${r.failed ? ` · ${r.failed} failed` : ''}` : '';
+    case 'build':
+      if (buildAll && buildAll.current === it.label) return 'Building in Resolve';
+      if (it.built && it.built.ok) return `${it.built.videos} timelines · ${ctWhen(it.built.at)}`;
+      if (it.built) return it.built.error || 'Failed';
+      return 'In Resolve, when you are ready';
+    default:
+      return '';
+  }
+}
+
+const CTS_STATE_WORD = { done: 'Done', run: 'Working', need: 'Needs you', fail: 'Stopped', wait: 'Not yet' };
+
+function CtShoot({ it, ct, headless, buildAll, project, busy, error, onBack, onRun, onStop, onApprove, onBuild, onStepByStep, onLoadVideos, onRemove }) {
+  const running = Boolean(headless && headless.running);
+  const cur = headless && headless.current;
+  const pct = it.status === 'running' ? ctsPct(headless, ct.steps) : null;
+  const stages = ctsStages(it, cur, buildAll);
+  const r = it.result || {};
+  const built = it.built && it.built.ok;
+  const isReady = it.status === 'ready' && !built;
+  const here = it.project === project;
+  const loaded = ct.label === it.label && ct.source === 'folder' && ct.videos;
+  const videos = loaded ? (ct.videos.videos || []) : [];
+  const [pill, tone] = ctsPill(it, cur, buildAll, pct);
+  const notes = r.notes || [];
+  return (
+    <div className="cts-page">
+      <div className="cts-head">
+        <button type="button" className="btn small ghost" onClick={onBack}>← Shoots</button>
+        <h2 className="section-title cts-grow" title={it.folder}>{it.label}</h2>
+        <span className={`cts-pill is-${tone}`}>{pill}</span>
+        {running && <button type="button" className="btn ghost" onClick={onStop}>Stop</button>}
+        {!running && ['failed', 'stopped', 'queued', 'waiting'].includes(it.status) && (
+          <button type="button" className="btn ghost" disabled={busy} onClick={onRun}>Run again</button>
+        )}
+        {!running && !buildAll && (
+          <button type="button" className="btn ghost" disabled={busy || !here} title={here ? undefined : `Open ${it.project} in Resolve`} onClick={onStepByStep}>Step by step</button>
+        )}
+        {it.status === 'approve' && r.estimate != null && (
+          <button type="button" className="btn primary" disabled={busy} onClick={onApprove}>Approve {ctMoney(r.estimate)}</button>
+        )}
+        {it.status === 'ready' && !running && !buildAll && (
+          <button type="button" className={`btn ${built ? 'ghost' : 'primary'}`} disabled={busy || !here} title={here ? undefined : `Open ${it.project} in Resolve`}
+            onClick={onBuild}>{built ? 'Build again' : 'Build'}</button>
+        )}
+      </div>
+      {error && <div className="notice error">{error}</div>}
+
+      {/* Running (and the record of every step afterwards) */}
+      {!isReady && !built && (
+        <section className="panel cts-stages">
+          {stages.map((s) => (
+            <div key={s.k} className={`cts-stage is-${s.st}`}>
+              <span className="cts-dot" />
+              <span className="cts-stage-name">{s.label}</span>
+              <span className="cts-stage-detail">{ctsStageDetail(it, s.k, buildAll)}</span>
+              <span className="cts-stage-state">
+                {CTS_STATE_WORD[s.st]}
+                <i>{s.st === 'run' && <b style={{ width: `${pct != null ? Math.round(pct) : 100}%` }} />}</i>
+              </span>
+            </div>
+          ))}
+        </section>
+      )}
+
+      {/* Results: ready to build */}
+      {(isReady || built) && (
+        <div className="cts-tiles">
+          <div className="panel cts-tile"><span className="cts-tile-label">Footage</span>
+            <span className="cts-tile-big">{r.waiting ? `${r.waiting.files} files` : '—'}</span>
+            <span className="cts-tile-small">{r.waiting ? `${r.waiting.gb} GB` : ''}</span></div>
+          <div className="panel cts-tile"><span className="cts-tile-label">Audio</span>
+            <span className="cts-tile-big">{r.audio === 'wav' ? 'Mixer' : r.audio ? String(r.audio) : '—'}</span>
+            <span className="cts-tile-small">{r.skips ? `${r.skips} skip${r.skips === 1 ? '' : 's'}` : 'No skips'}</span></div>
+          <div className="panel cts-tile"><span className="cts-tile-label">Videos</span>
+            <span className="cts-tile-big">{r.videos ?? '—'}</span>
+            <span className="cts-tile-small">{r.noCode ? `${r.noCode} with no code` : 'All coded'}</span></div>
+          <div className="panel cts-tile"><span className="cts-tile-label">{built ? 'Marks' : 'Plans'}</span>
+            <span className="cts-tile-big">{built ? (it.built.check ? `${it.built.check.red} must fix` : '—') : `${r.planned ?? 0} ready`}</span>
+            <span className="cts-tile-small">{built ? (it.built.check ? `${it.built.check.yellow} check · ${it.built.check.repeats} repeat` : '')
+              : `${r.failed ? `${r.failed} failed · ` : ''}${r.estimate != null ? `batch · ${ctMoney(r.estimate)}` : 'batch'}`}</span></div>
+        </div>
+      )}
+
+      {notes.length > 0 && (
+        <section className="panel cts-notes">
+          <h3 className="cts-h">Worth a look</h3>
+          {notes.map((n, k) => <div key={k} className="cts-note">{n}</div>)}
+        </section>
+      )}
+
+      {/* Review: built */}
+      {built && (
+        <section className="panel cts-section">
+          <div className="cts-review-head">
+            <h3 className="cts-h cts-grow">Built {ctWhen(it.built.at)}{it.built.took ? ` · ${ctDuration(it.built.took)}` : ''}</h3>
+            <span className="cts-legend"><i className="is-red" /> must fix <i className="is-yellow" /> check <i className="is-purple" /> repeat</span>
+          </div>
+          {((it.built.check && it.built.check.videos) || (it.built.names || []).map((v) => ({ name: v.name }))).map((v) => (
+            <div key={v.name} className="cts-vrow cts-vrow--review">
+              <span className="cts-vname">{v.name}</span>
+              <span className="cts-marks">
+                {v.red ? <b className="is-red">{v.red}</b> : null}
+                {v.yellow ? <b className="is-yellow">{v.yellow}</b> : null}
+                {v.repeats ? <b className="is-purple">{v.repeats}</b> : null}
+                {v.red == null ? <span className="dim">Not checked</span> : !v.red && !v.yellow && !v.repeats ? <span className="dim">Clean</span> : null}
+              </span>
+            </div>
+          ))}
+        </section>
+      )}
+
+      {/* Results: the videos (read from the shoot's run folder) */}
+      {(isReady || it.status === 'approve' || it.status === 'planning') && (
+        <section className="panel cts-section">
+          <div className="cts-review-head">
+            <h3 className="cts-h cts-grow">Videos</h3>
+            {!loaded && <button type="button" className="btn small ghost" disabled={busy || running || !here}
+              title={here ? undefined : `Open ${it.project} in Resolve`} onClick={onLoadVideos}>Show</button>}
+          </div>
+          {loaded && (
+            <div className="cts-vlist">
+              {videos.map((v) => (
+                <div key={v.id} className={`cts-vrow${v.include ? '' : ' is-out'}`}>
+                  <span className={`cts-vname${v.code ? ' cts-vcode' : ''}`}>{v.name}</span>
+                  <span className="dim">{v.kind === 'convo' ? 'Conversation' : v.kind === 'narration' ? 'Narration' : 'Solo'}{v.delivery && v.delivery !== 'convo' ? ` · ${(CT_DELIVERY.find(([k]) => k === v.delivery) || [, v.delivery])[1]}` : ''}</span>
+                  <span className="dim">{v.minutes != null ? ctDuration(v.minutes * 60000) : ''}</span>
+                  <span className={v.plan && v.plan.status === 'planned' ? 'cts-ok' : v.plan && v.plan.status === 'failed' ? 'cts-fail' : 'dim'}>
+                    {!v.include ? 'Left out' : v.plan && v.plan.status === 'planned' ? 'Planned' : v.plan && v.plan.status === 'failed' ? 'Failed' : v.plan && v.plan.status === 'queued' ? 'In the batch' : 'Not planned'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      <div className="cts-foot">
+        <span className="dim cts-grow cts-where" title={it.folder}>{it.project} · {it.folder}</span>
+        {!running && !buildAll && <button type="button" className="btn small ghost" onClick={onRemove}>Remove from the list</button>}
+      </div>
+    </div>
+  );
+}

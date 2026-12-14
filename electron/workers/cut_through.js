@@ -1380,11 +1380,13 @@ function createCutThrough(opts) {
   /** Build all (step 7): every ready background shoot in the project Resolve has open, one after another,
    *  with the normal Build (footage, multicam, every video, round 2, Check markers, bins). Built shoots
    *  are skipped next time; a failed one is tried again. */
-  function startBuildAll() {
+  function startBuildAll({ labels = null } = {}) {
     if (buildAll) throw new Error('Build all is already running');
     if (headless.isRunning()) throw new Error('A background run is going — let it finish or stop it first');
     if (s.busy) throw new Error(`${s.busy} is still running`);
-    const ready = (headless.state().items || []).filter((it) => it.status === 'ready' && !(it.built && it.built.ok));
+    // labels: Build one shoot (its page's Build); that one builds again even when built before
+    const ready = (headless.state().items || []).filter((it) => it.status === 'ready'
+      && (labels ? labels.includes(it.label) : !(it.built && it.built.ok)));
     if (!ready.length) throw new Error('Nothing ready to build');
     const here = ready.filter((it) => it.project === s.project);
     if (!here.length) throw new Error(`Open ${ready[0].project} in Resolve to build it`);
@@ -1398,6 +1400,7 @@ function createCutThrough(opts) {
           emit();
           let ok = false;
           let error = null;
+          const t0 = Date.now();
           try {
             select({ mc: it.folder, label: it.label, source: 'folder' });
             await runBuild({});
@@ -1407,7 +1410,17 @@ function createCutThrough(opts) {
           } catch (err) {
             error = errMsg(err);
           }
-          headless.markBuilt(it.label, { ok, error, videos: videosToBuild().length });
+          // Check's marks per video, for the shoot's Review list
+          let check = null;
+          try {
+            const cj = readJson(files().checkReport.replace(/\.txt$/, '.json'));
+            if (cj && Array.isArray(cj.results)) {
+              check = { red: cj.red, yellow: cj.yellow, repeats: cj.repeats,
+                videos: cj.results.filter((r) => r.name).map((r) => ({ name: r.name, red: r.red || 0, yellow: r.yellow || 0, repeats: r.repeats || 0 })) };
+            }
+          } catch (_) { /* no Check */ }
+          headless.markBuilt(it.label, { ok, error, took: Date.now() - t0, videos: videosToBuild().length, check,
+            names: videosToBuild().map((v) => ({ code: v.code || null, name: v.name })) });
           buildAll.results.push({ label: it.label, ok, error });
           buildAll.done += 1;
           emit();
@@ -1554,7 +1567,7 @@ function createCutThrough(opts) {
         report.push(...out.lines);
         if (placed.failed) report.push(`  (${placed.failed} marker(s) couldn't be placed)`);
         report.push('');
-        results.push({ ...out.data, markers: out.markers, placed: placed.placed ?? null });
+        results.push({ name, ...out.data, markers: out.markers, placed: placed.placed ?? null });
       }
       const red = results.reduce((n, r) => n + r.red, 0);
       const yellow = results.reduce((n, r) => n + r.yellow, 0);
@@ -3036,7 +3049,7 @@ function createCutThrough(opts) {
     headlessRun: () => { headless.run(); return snapshot(); },
     headlessStop: () => { headless.stop(); return snapshot(); },
     headlessApprove: (a) => { headless.approve(a); return snapshot(); },
-    headlessBuildAll: () => { startBuildAll(); return snapshot(); },
+    headlessBuildAll: (a) => { startBuildAll(a); return snapshot(); },
     // card ingest's "Start cut-through when done": the shoot waits for the copy, then runs (joins a run that's going)
     headlessFromIngest: (a) => {
       headless.add({ ...a, waitForIngest: true, waitForCards: true });
