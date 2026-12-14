@@ -33,6 +33,11 @@ Settings (globals, or key=value on the command line):
   LTC_CHANNEL  7                                 AUDIO_SHIFT_FRAMES  0 (+ = mics later, the
                                                  wireless delay; measured on a real shoot)
   FFMPEG   ffmpeg to read clip timecode (env FFMPEG_PATH, else ffmpeg on the PATH)
+  PICTURE_CHECK  1 (default): with cards and an ATEM recording, check every card against the ATEM by
+           picture (picture_check.py): camera numbers follow the ATEM inputs, a card with wrong
+           timecode is placed by picture (its file_tc + start_tc go in the day file; the morning Build
+           sets the clip's Start TC), the ATEM's clips move onto the TC-1s' clock, and an ATEM input no
+           card covers becomes that camera. 0 = off.
 No ROLES (or no AUDIO folder): the day's audio is Camera 1's own sound, as prepare_multicam.py does
 for a multicam without mic WAVs.
 
@@ -250,6 +255,87 @@ def take_ltc(take: dict, ltc_ch: int, fd: Fraction) -> dict:
 
 # ── day file ─────────────────────────────────────────────────────────────────────────────────────
 
+def place_by_picture(cards: List[dict], atem: List[dict], ffmpeg: str, folder: str, notes: List[str],
+                     run: bool = True) -> dict:
+    """Check the cards against the ATEM's recording (picture_check.py) and apply it, in place:
+    camera numbers follow the ATEM inputs, a card whose timecode is wrong is placed by picture, the
+    ATEM's clips move onto the TC-1s' clock. → {atem_offset, cards, atem_used (ATEM clips to use:
+    the slate and any input no card covers)}."""
+    card_cams = {c["cam"] for c in cards}
+    res = {"atem_offset": None, "cards": {}, "still_inputs": []}
+    all_matched = False
+    if run:
+        import picture_check
+        r = picture_check.check(cards, atem, ffmpeg, say, phase)
+        res.update({"atem_offset": r["atem_offset"], "still_inputs": r["still_inputs"]})
+        rel = lambda p: os.path.relpath(p, folder)
+        # 1. which ATEM input each card folder is (most of its clips agree)
+        votes: Dict[str, Dict[int, int]] = {}
+        for c in cards:
+            m = r["clips"].get(c["path"])
+            if m:
+                votes.setdefault(os.path.dirname(c["path"]), {}).setdefault(m["input"], 0)
+                votes[os.path.dirname(c["path"])][m["input"]] += 1
+        want = {d: max(v.items(), key=lambda kv: kv[1])[0] for d, v in votes.items()}
+        taken = [i for i in want.values()]
+        clash = {i for i in taken if taken.count(i) > 1}
+        for d, i in sorted(want.items()):
+            if i in clash:
+                notes.append(f"{rel(d)} and another card both look like ATEM input {i}: kept their folder numbers")
+        mapping = {d: i for d, i in want.items() if i not in clash}
+        used = set(mapping.values())
+        for d in sorted({os.path.dirname(c["path"]) for c in cards}):
+            own = next(c["cam"] for c in cards if os.path.dirname(c["path"]) == d)
+            if d not in mapping:
+                free = own if own not in used else next((n for n in (1, 2, 3, 4) if n not in used), own)
+                mapping[d] = free
+            used.add(mapping[d])
+            if mapping[d] != own:
+                notes.append(f"{rel(d)} is ATEM input {mapping[d]}: Camera {mapping[d]}"
+                             if d in want and d not in [x for x in want if want[x] in clash]
+                             else f"{rel(d)} moved to Camera {mapping[d]} (its number was taken)")
+        for c in cards:
+            c["cam"] = mapping[os.path.dirname(c["path"])]
+        all_matched = not clash and set(want) == {os.path.dirname(c["path"]) for c in cards}
+        # 2. each card clip's start: its timecode, unless the picture says otherwise
+        for c in cards:
+            m = r["clips"].get(c["path"])
+            if m is None:
+                why = next((w for p, w in r["unmatched"] if p == c["path"]), "")
+                notes.append(f"{rel(c['path'])}: not checked against the ATEM ({why}); placed by its timecode")
+                continue
+            res["cards"][rel(c["path"])] = {"input": m["input"], "score": m["score"], "off_by_frames": m["off_by_frames"]}
+            if not m["tc_ok"]:
+                c["in_f"], c["tc_fixed"] = m["true_in_f"], True
+                notes.append(f"{rel(c['path'])}: timecode {m['off_by_frames'] * float(c['fd']):+.1f} s off the other "
+                             "cameras (TC-1 not driving it?): placed by picture")
+        # 3. the ATEM's clips onto the TC-1s' clock
+        off = r["atem_offset"]
+        if off is None:
+            notes.append("No card matched the ATEM's recording: ATEM angles placed by the ATEM's own clock")
+        elif off:
+            for a in atem:
+                a["in_f"] += off
+                a["tc_fixed"] = True
+            notes.append(f"ATEM clock {abs(off)} frame(s) {'ahead of' if off < 0 else 'behind'} the TC-1s: corrected")
+        if r["still_inputs"]:
+            notes.append(f"ATEM input(s) {r['still_inputs']} have no picture: left out")
+    else:
+        notes.append("Picture check off: cards placed by their timecode, ATEM angles by the ATEM's clock")
+    covered = {c["cam"] for c in cards}
+    use = []
+    for a in atem:
+        if a["cam"] == 6 and 6 not in card_cams:
+            use.append(a)
+        elif (all_matched and res["atem_offset"] is not None and a["cam"] in (1, 2, 3, 4)
+              and a["cam"] not in covered and a["cam"] not in res["still_inputs"]):
+            use.append(a)
+    for n in sorted({a["cam"] for a in use if a["cam"] != 6}):
+        notes.append(f"Camera {n} comes from the ATEM's recording (no card for input {n})")
+    res["atem_used"] = use
+    return res
+
+
 def build_day(st: Dict[str, str]) -> dict:
     folder = st.get("FOLDER") or ""
     if not os.path.isdir(folder):
@@ -261,41 +347,39 @@ def build_day(st: Dict[str, str]) -> dict:
     shift = int(st.get("AUDIO_SHIFT_FRAMES") or 0)
 
     phase("Reading the camera clips")
+    notes: List[str] = []
     found = find_cameras(folder)
-    cards = [c for c in found if not c["atem"]]
-    atem_all = [c for c in found if c["atem"]]
-    if cards:
-        card_cams = {c["cam"] for c in cards}
-        # the ATEM gives only what no card has: the slate (input 6). Inputs 1–4 wait for the picture check.
-        use = cards + [c for c in atem_all if c["cam"] == 6 and 6 not in card_cams]
-        aside = [c for c in atem_all if c not in use]
-    else:
-        use, aside = atem_all, []
-    if atem_all:
-        say(f"ATEM recording: inputs {sorted({c['cam'] for c in atem_all})}"
-            + (f" — using input 6 as the slate angle; inputs {sorted({c['cam'] for c in aside})} kept for the picture check"
-               if cards and aside else " — used as the cameras" if not cards else ""))
-    left_out = sorted({c["cam"] for c in use if c["cam"] not in CAMERAS})
-    clips = []
-    for c in use:
+    left_out = sorted({c["cam"] for c in found if c["cam"] not in CAMERAS})
+    probed = []
+    for c in found:
         if c["cam"] not in CAMERAS:
             continue
         p = probe(ffmpeg, c["path"])
         if p is None:
             say(f"   ✗ {os.path.relpath(c['path'], folder)}: no timecode or frame rate — left out")
             continue
-        clips.append({**c, **p})
-    if not clips:
+        probed.append({**c, **p, "tc_fixed": False})
+    if not probed:
         raise RuntimeError("No timecoded camera clips (A–D CAM or CAM n folders, or an ATEM recording) under " + folder)
-    rates = sorted({str(c["fd"]) for c in clips})
-    fd = min((c["fd"] for c in clips), key=lambda f: sum(1 for c in clips if c["fd"] != f))   # the most common
+    cards = [c for c in probed if not c["atem"]]
+    atem = [c for c in probed if c["atem"]]
+    basis = cards or atem
+    rates = sorted({str(c["fd"]) for c in basis})
+    fd = min((c["fd"] for c in basis), key=lambda f: sum(1 for c in basis if c["fd"] != f))   # the most common
     if len(rates) > 1:
         say(f"   ⚠ mixed frame rates {rates}: using {fd}")
     fps = 1 / float(fd)
-    for c in clips:
+    for c in probed:
         c["in_f"] = _c.tc_to_frames(c["tc"], 1 / float(c["fd"]))
+    drop = _c._is_drop_frame(basis[0]["tc"])
+    if atem:
+        say(f"ATEM recording: inputs {sorted({c['cam'] for c in atem})}" + ("" if cards else " — used as the cameras"))
+    check = None
+    if cards and atem:
+        check = place_by_picture(cards, atem, ffmpeg, folder, notes, st.get("PICTURE_CHECK", "1") != "0")
+    clips = cards + (check["atem_used"] if check else []) if cards else atem
+    aside = [c for c in atem if c not in clips] if cards else []
     origin = min(c["in_f"] for c in clips)
-    drop = _c._is_drop_frame(clips[0]["tc"])
 
     def sec(frames) -> float:
         return float(Fraction(frames) * fd)
@@ -306,7 +390,9 @@ def build_day(st: Dict[str, str]) -> dict:
         a, b = c["in_f"] - origin, c["in_f"] - origin + c["frames"]
         length = max(length, b)
         item = {"angle": f"Camera {c['cam']}", "path": c["path"], "file_zero_sec": sec(a),
-                "from_sec": sec(a), "to_sec": sec(b)}
+                "from_sec": sec(a), "to_sec": sec(b), "start_tc": _c.frames_to_tc(c["in_f"], fps, drop)}
+        if c["tc_fixed"]:
+            item["file_tc"] = c["tc"]               # what the file says; the morning Build sets start_tc
         pics.append(item)
         if c["cam"] != 6:
             pictures.append((Fraction(a) * fd, Fraction(b) * fd))
@@ -337,7 +423,7 @@ def build_day(st: Dict[str, str]) -> dict:
             continue
         phase(f"Reading timecode on mixer take {take['take']} (channel {ch})")
         res = take_ltc(take, ch, fd)
-        t = {"take": take["take"], "ltc_channel": ch, "coverage": round(res.get("coverage", 0.0), 3),
+        t = {"take": take["take"], "ltc_channel": ch, "_span": (q["start"], q["end"]), "coverage": round(res.get("coverage", 0.0), 3),
              "drift_ppm": None if res.get("drift_ppm") is None else round(res["drift_ppm"], 1),
              "pieces": len(res["pieces"]), "skips": [], "error": res.get("error")}
         if not res["pieces"]:
@@ -375,6 +461,13 @@ def build_day(st: Dict[str, str]) -> dict:
         say(f"   {len(nt)} mixer take(s) not from this shoot, left out: "
             + ", ".join(f"{t['take']} ({t['why']}{' ' + t['tc'] if t.get('tc') else ''})" for t in nt))
     used = [t for t in mixer["takes"] if not t.get("error")]
+    spans = sorted((t["_span"][0], t["_span"][1], t["take"]) for t in mixer["takes"] if t.get("_span"))
+    for (a0, a1, an), (b0, b1, bn) in zip(spans, spans[1:]):
+        if b0 < a1:
+            notes.append(f"Mixer takes {an} and {bn} cover the same time of day: from different days? "
+                         "(timecode has no date — one day per folder)")
+    for t in mixer["takes"]:
+        t.pop("_span", None)
     if used and not roles:
         say(f"   ⚠ {len(used)} mixer take(s) with timecode but no ROLES (which channel is whose mic): using camera audio")
     if mics:
@@ -389,7 +482,9 @@ def build_day(st: Dict[str, str]) -> dict:
            "recordings": [{"from_sec": float(a), "to_sec": float(b)} for a, b in _c.merge_spans(pictures, Fraction(1, 2))],
            "label": label, "project": st.get("PROJECT") or "", "source": "folder", "folder": folder,
            "start_tc": _c.frames_to_tc(origin, fps, drop), "mixer": mixer,
-           "atem": [{"input": c["cam"], "path": c["path"], "name": c["name"]} for c in aside]}
+           "atem": [{"input": c["cam"], "path": c["path"], "name": c["name"]} for c in aside],
+           "picture_check": check and {k: v for k, v in check.items() if k != "atem_used"},
+           "notes": notes}
     # the day's audio, as prepare_multicam.pick_audio: mic WAVs, else Camera 1's own sound
     day["camera_audio_angles"] = sorted({c["angle"] for c in cams}, key=lambda a: (len(a), a))
     day["audio_source"], day["wav_mics"] = "wav", len(mics)
@@ -418,6 +513,8 @@ def main(argv: List[str]) -> int:
             f"angles {day['angles']}; {len(day['recordings'])} recording(s)")
         say(f"   audio: " + (f"{len(day['mics'])} mic piece(s) from the mixer" if day["audio_source"] == "wav"
                              else f"{day['mics'][0]['angle']}'s own sound"))
+        for n in day["notes"]:
+            say(f"   ⚠ {n}")
         skips = [s for t in day["mixer"]["takes"] for s in t["skips"]]
         if skips:
             say(f"   {len(skips)} mixer skip(s): listen there (the lost seconds are a gap on the mics)")

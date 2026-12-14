@@ -99,7 +99,7 @@ with tempfile.TemporaryDirectory() as d:
     ltc.write_wav(os.path.join(good, "02MIC2.WAV"), 0.1 * np.sin(np.arange(len(code)) / 10.0))
     out = os.path.join(d, "run")
     r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), f"FOLDER={shoot}", "LABEL=L1",
-                        f"OUT_DIR={out}", "ROLES=2=Camera 1", "LTC_CHANNEL=5"], capture_output=True, text=True)
+                        f"OUT_DIR={out}", "ROLES=2=Camera 1", "LTC_CHANNEL=5", "PICTURE_CHECK=0"], capture_output=True, text=True)
     print(r.stdout[-1500:])
     check("layout: ran", r.returncode == 0, r.stderr[-800:])
     day = json.load(open(os.path.join(out, "day_L1.json")))
@@ -111,6 +111,52 @@ with tempfile.TemporaryDirectory() as d:
     tk = day["mixer"]["takes"]
     check("layout: LTC track found by decoding", len(tk) == 1 and tk[0]["ltc_channel"] == 7, tk)
     check("layout: mic placed", len(day["mics"]) == 1 and day["mics"][0]["angle"] == "Camera 1", day["mics"])
+
+def scene(seed, n):
+    """n frames of 128×72 grey blocks that change by random amounts — a picture with its own motion."""
+    rng = np.random.default_rng(seed)
+    g = rng.uniform(0, 255, (9, 16))
+    out = []
+    for _ in range(n):
+        g = np.clip(g + rng.normal(0, rng.choice([2, 30]), g.shape), 0, 255)
+        out.append(np.kron(g, np.ones((8, 8))).astype(np.uint8))
+    return np.array(out)
+
+
+def frames_clip(path, frames, tc):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "gray",
+                    "-s", "128x72", "-r", "24000/1001", "-i", "-", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono",
+                    "-timecode", tc, "-c:v", "libx264", "-qp", "5", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", "-y", path], input=frames.tobytes(), check=True)
+
+
+with tempfile.TemporaryDirectory() as d:
+    # picture check: the ATEM's clock is 10 frames ahead of the TC-1s; A CAM is really input 2;
+    # C CAM's timecode is 5 s wrong. ATEM frame 0 = 10:00:00:00 by its clock = 09:59:59:14 TC-1 time.
+    shoot = os.path.join(d, "pic")
+    sc = {i: scene(i, 960) for i in (1, 2, 3, 6)}
+    for i in (1, 2, 3, 6):
+        frames_clip(os.path.join(shoot, "Sess", f"CAM {i}", f"Sess CAM {i} 01.mp4"), sc[i], "10:00:00:00")
+    frames_clip(os.path.join(shoot, "4K", "A CAM", "a.mov"), sc[2][60:660], "10:00:02:02")   # TC-1 time, right
+    frames_clip(os.path.join(shoot, "4K", "B CAM", "b.mov"), sc[1][24:624], "10:00:00:14")   # right
+    frames_clip(os.path.join(shoot, "4K", "C CAM", "c.mov"), sc[3][100:700], "10:00:08:18")  # true 10:00:03:18
+    out = os.path.join(d, "run")
+    r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), f"FOLDER={shoot}", "LABEL=P1",
+                        f"OUT_DIR={out}"], capture_output=True, text=True)
+    print(r.stdout[-1500:])
+    check("picture: ran", r.returncode == 0, r.stderr[-800:])
+    day = json.load(open(os.path.join(out, "day_P1.json")))
+    pics = {p["path"].split(os.sep)[-1]: p for p in day["picture_clips"]}
+    check("picture: angles", day["angles"] == ["Camera 1", "Camera 2", "Camera 3", "Camera 6"], day["angles"])
+    check("picture: A CAM is input 2", pics["a.mov"]["angle"] == "Camera 2", pics["a.mov"]["angle"])
+    check("picture: B CAM is input 1", pics["b.mov"]["angle"] == "Camera 1", pics["b.mov"]["angle"])
+    check("picture: good timecode kept", "file_tc" not in pics["a.mov"] and pics["a.mov"]["start_tc"] == "10:00:02:02")
+    check("picture: bad timecode fixed", pics["c.mov"].get("file_tc") == "10:00:08:18" and pics["c.mov"]["start_tc"] == "10:00:03:18",
+          pics["c.mov"])
+    slate = pics["Sess CAM 6 01.mp4"]
+    check("picture: ATEM clock corrected", slate["start_tc"] == "09:59:59:14" and slate["angle"] == "Camera 6", slate)
+    check("picture: ATEM 1–3 not used as angles", sorted(a["input"] for a in day["atem"]) == [1, 2, 3], day["atem"])
+    check("picture: notes", any("placed by picture" in n for n in day["notes"]) and any("ahead of" in n for n in day["notes"]), day["notes"])
 
 print("all passed" if not fails else f"{fails} failed")
 sys.exit(1 if fails else 0)

@@ -8,7 +8,8 @@ multicam, then check it is the multicam the plans were made for. Plan: docs/cut-
      keeping the project's own bin layout: <FOOTAGE_BIN> / <shoot folder> / CAM n, and
      <FOOTAGE_BIN> / <shoot folder> / AUDIO / <take> for the mixer's mic files (never the LTC track).
      A file already in the media pool (same path) is used where it is.
-  2. Makes the multicam from the cameras the way the multicam button does (create_multicam.py):
+  2. Sets the Start TC of any clip Prep placed by picture (its file's timecode was wrong: a TC-1 not
+     plugged in, the ATEM's own clock), then makes the multicam the way the multicam button does (create_multicam.py):
      cameras 1–4 and 6, synced by timecode, angles named by camera number, into SEQUENCES / MC.
      The mixer's mics stay plain clips; Build places them from the day file.
   3. Exports it and compares it with the day file: start timecode, angles, length (to the frame).
@@ -180,6 +181,14 @@ def main() -> None:
             n = _c.cam_no(p["angle"])
             if c is None:
                 raise RuntimeError(f"{p['path']} isn't in the media pool")
+            if p.get("file_tc"):                     # Prep placed it by picture: its own timecode is wrong
+                want = p["start_tc"]
+                if str(_safe(lambda: c.GetClipProperty("Start TC")) or "") != want:
+                    _safe(lambda: c.SetClipProperty("Start TC", want), False)
+                    if str(_safe(lambda: c.GetClipProperty("Start TC")) or "") != want:
+                        raise RuntimeError(f"Couldn't set {os.path.basename(p['path'])}'s Start TC to {want} "
+                                           f"(its file says {p['file_tc']}, which is wrong) — set it in Clip Attributes, then Build again")
+                    say(f"   {os.path.basename(p['path'])}: Start TC {p['file_tc']} → {want} (placed by picture)")
             if str(_safe(lambda: c.GetMetadata("Camera #")) or "") != str(n):
                 if not _safe(lambda: c.SetMetadata("Camera #", str(n)), False):
                     say(f"   ⚠ couldn't tag {os.path.basename(p['path'])} as camera {n}")
