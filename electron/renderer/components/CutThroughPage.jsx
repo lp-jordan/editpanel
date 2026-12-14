@@ -657,8 +657,10 @@ function CtOvernightAdd({ project, onAdd, onClose }) {
           {scan && (
             <>
               <div className="dim">
-                {cams.length ? cams.map((n) => `CAM ${n}`).join(' · ') : 'No CAM folders'}
-                {scan.cameras[6] ? ' · slate' : ''} · {scan.takes} mixer take{scan.takes === 1 ? '' : 's'}
+                {cams.length ? cams.map((n) => `Camera ${n}`).join(' · ') : 'No camera cards'}
+                {Object.keys(scan.atem || {}).length ? ` · ATEM ${Object.keys(scan.atem).join(', ')}` : ''}
+                {scan.cameras[6] || (scan.atem && scan.atem[6]) ? ' · slate' : ''} · {scan.takes} mixer take{scan.takes === 1 ? '' : 's'}
+                {scan.copying ? ` · ${scan.copying} still copying` : ''}
               </div>
               <label className="ct-field">Label
                 <input type="text" value={label} onChange={(e) => setLabel(e.target.value)} />

@@ -23,6 +23,19 @@ for (const [rel, bytes] of [['CAM 1/A001.MXF', 10], ['CAM 2/B001.MP4', 10], ['CA
   assert.strictEqual(sc.files, 7);
   console.log('✓ scan: cameras by CAM folder, mixer takes and channels');
 
+  const real = path.join(TMP, '12-14-26');
+  for (const [rel, bytes] of [['4K/A CAM/451_1659.MXF', 10], ['4K/C CAM/C3159.MP4.ci-1797269166719.ingesting', 10],
+    ['Sess/CAM 1/Sess CAM 1 01.mp4', 5], ['Sess/CAM 6/Sess CAM 6 01.mp4', 5], ['AUDIO/CQ-MT010/07IP7.WAV', 4]]) {
+    fs.mkdirSync(path.dirname(path.join(real, rel)), { recursive: true });
+    fs.writeFileSync(path.join(real, rel), Buffer.alloc(bytes));
+  }
+  const rs = scanFolder(real);
+  assert.deepStrictEqual(rs.cameras, { 1: 1 });
+  assert.deepStrictEqual(rs.atem, { 1: 1, 6: 1 });
+  assert.strictEqual(rs.copying, 1);
+  assert.strictEqual(rs.files, 4);
+  console.log('✓ scan: letter folders, the ATEM recording, copies in progress');
+
   // ── a run through every phase, with a stand-in engine ──
   let prefs = { cutThrough: { runFolders: { ProjA: TMP } } };
   const runDir = path.join(TMP, 'run');

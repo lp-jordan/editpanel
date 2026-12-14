@@ -21,14 +21,25 @@ const QUIET_MIN = 10;               // the folder must hold still this long befo
 const VIDEO_EXTS = new Set(['.mxf', '.mp4', '.mov']);
 const AUDIO_EXTS = new Set(['.wav', '.bwf']);
 const CAM_RE = /CAM\s*0*(\d+)/i;
+const LETTER_RE = /^([A-D])\s*[-_ ]?\s*CAM$/i;                    // "A CAM" → Camera 1
+const ATEM_FILE_RE = /\bCAM\s*0*(\d+)\s+\d+\.(?:mp4|mov)$/i;   // the ATEM's "<Session> CAM 1 01.mp4"
+const TEMP_RE = /\.ingesting$|\.ci-\d+/i;                         // a copy still in progress
+
+function folderCam(name) {
+  const l = LETTER_RE.exec(name);
+  if (l) return l[1].toUpperCase().charCodeAt(0) - 64;
+  const m = CAM_RE.exec(name);
+  return m ? Number(m[1]) : null;
+}
 
 function mtime(p) {
   try { return fs.statSync(p).mtimeMs; } catch (_) { return null; }
 }
 
-/** What's in a shoot folder: cameras (CAM n), mixer takes and channels, total size + newest change. */
+/** What's in a shoot folder: camera cards (A–D CAM or CAM n), the ATEM's recording (inputs), mixer
+ *  takes and channels, total size + newest change, and copies still in progress. */
 function scanFolder(folder) {
-  const out = { folder, cameras: {}, takes: 0, channels: [], bytes: 0, newest: 0, files: 0 };
+  const out = { folder, cameras: {}, atem: {}, takes: 0, channels: [], bytes: 0, newest: 0, files: 0, copying: 0 };
   const chans = new Set();
   const walk = (dir, cam, inAudio, depth) => {
     if (depth > 8) return;
@@ -40,8 +51,8 @@ function scanFolder(folder) {
       const p = path.join(dir, e.name);
       if (e.isDirectory()) {
         if (e.name.toLowerCase() === 'cutthrough') continue;
-        const m = CAM_RE.exec(e.name);
-        walk(p, m ? Number(m[1]) : cam, inAudio || /^audio$/i.test(e.name), depth + 1);
+        const n = folderCam(e.name);
+        walk(p, n != null ? n : cam, inAudio || /^audio$/i.test(e.name), depth + 1);
         continue;
       }
       const ext = path.extname(e.name).toLowerCase();
@@ -49,8 +60,12 @@ function scanFolder(folder) {
       try { st = fs.statSync(p); } catch (_) { continue; }
       out.bytes += st.size;
       out.newest = Math.max(out.newest, st.mtimeMs);
+      if (TEMP_RE.test(e.name)) { out.copying += 1; continue; }
       out.files += 1;
-      if (inAudio && AUDIO_EXTS.has(ext)) {
+      const atem = VIDEO_EXTS.has(ext) ? ATEM_FILE_RE.exec(e.name) : null;
+      if (atem) {
+        out.atem[atem[1]] = (out.atem[atem[1]] || 0) + 1;
+      } else if (inAudio && AUDIO_EXTS.has(ext)) {
         wavHere = true;
         const m = /^(?:CH)?\s*(\d{1,2})/i.exec(e.name);
         if (m) chans.add(Number(m[1]));
@@ -146,7 +161,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
       const quietFor = (now() - stillSince) / 60000;
       it.result = { ...(it.result || {}), waiting: { files: s.files, gb: Math.round(s.bytes / 1e8) / 10, quietFor: Math.floor(quietFor) } };
       emit();
-      if (s.files && quietFor >= quietMin) return;
+      if (s.files && !s.copying && quietFor >= quietMin) return;
       await sleep(30 * 1000);
     }
   }

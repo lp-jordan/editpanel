@@ -10,12 +10,19 @@ multicam button's rules (helper/commands/create_multicam.py): cameras 1–4 and 
 "Camera N", synced by timecode, starting at the earliest camera clip.
 
 Folder layout (any depth under FOLDER):
-  …/CAM <n>/…        camera clips (.mxf .mp4 .mov), with timecode (Deity TC-1s)
+  …/A CAM/… (B, C, D)  camera cards (.mxf .mp4 .mov), timecoded by Deity TC-1s: A–D = Camera 1–4.
+  …/CAM <n>/…        also camera clips, Camera n
+  …/<Session> CAM <n> NN.mp4  the ATEM's own recording (its ISO files, by name). With cards in the
+                     folder only ATEM input 6 (the slate) is used, as Camera 6; inputs 1–4 are listed
+                     in the day file ("atem") for the picture check. With no cards, the ATEM inputs are
+                     the cameras.
+  Copies still in progress (".ingesting"), hidden files and empty files are skipped.
   …/AUDIO/<take>/…   the mixer's takes (Allen & Heath CQ: one mono WAV per channel, e.g.
                      CQ-MT030/01MIC1.WAV; the channel is the name's leading number). One
                      multichannel WAV per take also works (channel n = the file's nth channel).
-The mixer's files have no timecode of their own: the LTC track (LTC_CHANNEL, default 7) is decoded
-through each take (ltc.py), and every take is cut into pieces at its skips and where its clock
+The mixer's files have no timecode of their own: the LTC track (LTC_CHANNEL, default 7, else
+whichever channel decodes as LTC) is decoded through each take. A take with no LTC, or whose time
+isn't during the cameras (an older shoot left on the mixer's card), is listed and left out. Each take (ltc.py), and every take is cut into pieces at its skips and where its clock
 drifts, each piece placed at its own true time. Mic entries are per piece, so the lost seconds of a
 skip become a real gap.
 
@@ -60,6 +67,9 @@ CAMERAS = {1, 2, 3, 4, 6}                 # as the multicam button: 1–4 = angl
 VIDEO_EXTS = {".mxf", ".mp4", ".mov"}
 AUDIO_EXTS = {".wav", ".bwf"}
 CAM_RE = re.compile(r"CAM\s*0*(\d+)", re.IGNORECASE)
+LETTER_RE = re.compile(r"^([A-D])\s*[-_ ]?\s*CAM$", re.IGNORECASE)            # "A CAM" → Camera 1
+ATEM_FILE_RE = re.compile(r"\bCAM\s*0*(\d+)\s+\d+\.(?:mp4|mov)$", re.IGNORECASE)   # "<Session> CAM 1 01.mp4"
+TEMP_RE = re.compile(r"\.ingesting$|\.ci-\d+", re.IGNORECASE)
 AUDIO_DIR_RE = re.compile(r"^audio$", re.IGNORECASE)
 _lines: List[str] = []
 
@@ -122,17 +132,39 @@ def probe(ffmpeg: str, path: str) -> Optional[dict]:
             "audio": bool(re.search(r"Stream #\d+:\d+.*?Audio:", t))}
 
 
+def usable(root: str, f: str) -> bool:
+    """Not hidden, not a copy still in progress, not empty."""
+    if f.startswith(".") or TEMP_RE.search(f):
+        return False
+    try:
+        return os.path.getsize(os.path.join(root, f)) > 0
+    except OSError:
+        return False
+
+
+def folder_cam(part: str) -> Optional[int]:
+    m = LETTER_RE.match(part.strip())
+    if m:
+        return ord(m.group(1).upper()) - 64
+    m = CAM_RE.search(part)
+    return int(m.group(1)) if m else None
+
+
 def find_cameras(folder: str) -> List[dict]:
+    """Every camera clip: {cam, path, name, atem} — atem = the ATEM's own recording of input `cam`."""
     out = []
     for root, dirs, files in os.walk(folder):
-        dirs[:] = [d for d in dirs if not d.startswith(".") and not AUDIO_DIR_RE.match(d)]
+        dirs[:] = [d for d in dirs if not d.startswith(".") and not AUDIO_DIR_RE.match(d) and d.lower() != "cutthrough"]
         rel = os.path.relpath(root, folder).split(os.sep)
-        cam = next((int(m.group(1)) for part in reversed(rel) for m in [CAM_RE.search(part)] if m), None)
-        if cam is None:
-            continue
+        cam = next((n for part in reversed(rel) for n in [folder_cam(part)] if n is not None), None)
         for f in sorted(files):
-            if os.path.splitext(f)[1].lower() in VIDEO_EXTS and not f.startswith("."):
-                out.append({"cam": cam, "path": os.path.join(root, f), "name": f})
+            if os.path.splitext(f)[1].lower() not in VIDEO_EXTS or not usable(root, f):
+                continue
+            m = ATEM_FILE_RE.search(f)
+            if m:
+                out.append({"cam": int(m.group(1)), "path": os.path.join(root, f), "name": f, "atem": True})
+            elif cam is not None:
+                out.append({"cam": cam, "path": os.path.join(root, f), "name": f, "atem": False})
     return out
 
 
@@ -146,7 +178,7 @@ def find_takes(folder: str) -> List[dict]:
         parts = os.path.relpath(root, folder).split(os.sep)
         if not any(AUDIO_DIR_RE.match(p) for p in parts):
             continue
-        wavs = sorted(f for f in files if os.path.splitext(f)[1].lower() in AUDIO_EXTS and not f.startswith("."))
+        wavs = sorted(f for f in files if os.path.splitext(f)[1].lower() in AUDIO_EXTS and usable(root, f))
         if not wavs:
             continue
         chans = {}
@@ -159,6 +191,44 @@ def find_takes(folder: str) -> List[dict]:
             take["poly"] = os.path.join(root, wavs[0])
         takes.append(take)
     return takes
+
+
+def quick_ltc(path: str, idx: int, fd: Fraction) -> Optional[dict]:
+    """10 s of one channel, a third of the way in: LTC there? → the take's rough time span in
+    frames {start, end} (exact enough to tell whether it's during the cameras), else None."""
+    try:
+        w = ltc.Wav(path)
+        if idx >= w.channels:
+            return None
+        n = int(10 * w.rate)
+        at = max(0, min(w.frames // 3, w.frames - n))
+        fr = ltc.decode(w.read(at, n, idx), fd, w.rate, at)
+    except Exception:
+        return None
+    if len(fr) < 0.5 * 10 / float(fd):
+        return None
+    pos, f = fr[0]
+    start = f - pos / w.rate / float(fd)
+    return {"start": start, "end": start + w.frames / w.rate / float(fd)}
+
+
+def find_ltc(take: dict, preferred: int, fd: Fraction):
+    """The take's LTC channel: `preferred` if it decodes, else any channel that does (last first).
+    → (channel, quick_ltc result) or (None, None)."""
+    if take.get("poly"):
+        try:
+            n = ltc.Wav(take["poly"]).channels
+        except Exception:
+            return None, None
+        chans = list(range(1, n + 1))
+    else:
+        chans = sorted(take["files"])
+    order = ([preferred] if preferred in chans else []) + [c for c in sorted(chans, reverse=True) if c != preferred]
+    for ch in order:
+        q = quick_ltc(take["poly"], ch - 1, fd) if take.get("poly") else quick_ltc(take["files"][ch], 0, fd)
+        if q:
+            return ch, q
+    return None, None
 
 
 def take_ltc(take: dict, ltc_ch: int, fd: Fraction) -> dict:
@@ -192,9 +262,22 @@ def build_day(st: Dict[str, str]) -> dict:
 
     phase("Reading the camera clips")
     found = find_cameras(folder)
-    left_out = sorted({c["cam"] for c in found if c["cam"] not in CAMERAS})
+    cards = [c for c in found if not c["atem"]]
+    atem_all = [c for c in found if c["atem"]]
+    if cards:
+        card_cams = {c["cam"] for c in cards}
+        # the ATEM gives only what no card has: the slate (input 6). Inputs 1–4 wait for the picture check.
+        use = cards + [c for c in atem_all if c["cam"] == 6 and 6 not in card_cams]
+        aside = [c for c in atem_all if c not in use]
+    else:
+        use, aside = atem_all, []
+    if atem_all:
+        say(f"ATEM recording: inputs {sorted({c['cam'] for c in atem_all})}"
+            + (f" — using input 6 as the slate angle; inputs {sorted({c['cam'] for c in aside})} kept for the picture check"
+               if cards and aside else " — used as the cameras" if not cards else ""))
+    left_out = sorted({c["cam"] for c in use if c["cam"] not in CAMERAS})
     clips = []
-    for c in found:
+    for c in use:
         if c["cam"] not in CAMERAS:
             continue
         p = probe(ffmpeg, c["path"])
@@ -203,7 +286,7 @@ def build_day(st: Dict[str, str]) -> dict:
             continue
         clips.append({**c, **p})
     if not clips:
-        raise RuntimeError("No timecoded camera clips in CAM folders under " + folder)
+        raise RuntimeError("No timecoded camera clips (A–D CAM or CAM n folders, or an ATEM recording) under " + folder)
     rates = sorted({str(c["fd"]) for c in clips})
     fd = min((c["fd"] for c in clips), key=lambda f: sum(1 for c in clips if c["fd"] != f))   # the most common
     if len(rates) > 1:
@@ -236,16 +319,25 @@ def build_day(st: Dict[str, str]) -> dict:
     mics, mixer = [], {"ltc_channel": ltc_ch, "roles": {str(k): v for k, v in roles.items()},
                        "shift_frames": shift, "takes": []}
     takes = find_takes(folder)
-    if takes and not roles:
-        say(f"   ⚠ {len(takes)} mixer take(s) found but no ROLES (which channel is whose mic): using camera audio")
     if takes and roles:
         bad = [a for a in roles.values() if a not in angles]
         if bad:
             raise RuntimeError(f"ROLES names angle(s) {bad} that no camera folder makes (angles: {angles})")
-    for i, take in enumerate(takes if roles else [], 1):
-        phase(f"Reading timecode on mixer take {i}/{len(takes)} ({take['take']})")
-        res = take_ltc(take, ltc_ch, fd)
-        t = {"take": take["take"], "coverage": round(res.get("coverage", 0.0), 3),
+    mixer["not_this_shoot"] = []
+    slack = 60 / float(fd)                              # a minute either side of the cameras
+    for i, take in enumerate(takes, 1):
+        phase(f"Looking for timecode on mixer take {i}/{len(takes)} ({take['take']})")
+        ch, q = find_ltc(take, ltc_ch, fd)
+        if ch is None:
+            mixer["not_this_shoot"].append({"take": take["take"], "why": "no timecode"})
+            continue
+        if q["end"] < origin - slack or q["start"] > origin + length + slack:
+            mixer["not_this_shoot"].append({"take": take["take"], "why": "not during the cameras",
+                                            "tc": _c.frames_to_tc(int(q["start"]), fps, drop)})
+            continue
+        phase(f"Reading timecode on mixer take {take['take']} (channel {ch})")
+        res = take_ltc(take, ch, fd)
+        t = {"take": take["take"], "ltc_channel": ch, "coverage": round(res.get("coverage", 0.0), 3),
              "drift_ppm": None if res.get("drift_ppm") is None else round(res["drift_ppm"], 1),
              "pieces": len(res["pieces"]), "skips": [], "error": res.get("error")}
         if not res["pieces"]:
@@ -262,10 +354,10 @@ def build_day(st: Dict[str, str]) -> dict:
             say(f"   ✗ take {take['take']}: {t['error']} — its mics are left out")
             mixer["takes"].append(t)
             continue
-        for ch, angle in sorted(roles.items()):
-            path = take["files"].get(ch)
+        for mch, angle in sorted(roles.items()):
+            path = take["files"].get(mch)
             if not path:
-                say(f"   ⚠ take {take['take']}: no file for channel {ch} ({angle})")
+                say(f"   ⚠ take {take['take']}: no file for channel {mch} ({angle})")
                 continue
             for p in res["pieces"]:
                 start_mc = (p["tc_from"] - origin + shift) * float(fd)          # true time of the piece's first sample
@@ -273,11 +365,18 @@ def build_day(st: Dict[str, str]) -> dict:
                 mics.append({"name": os.path.basename(path), "angle": angle, "path": path,
                              "file_zero_sec": round(start_mc - f_from, 6),
                              "from_sec": round(start_mc, 6), "to_sec": round(start_mc + (f_to - f_from), 6),
-                             "channels": 1, "take": take["take"], "mixer_channel": ch})
+                             "channels": 1, "take": take["take"], "mixer_channel": mch})
         mixer["takes"].append(t)
-        say(f"   take {take['take']}: LTC {t['coverage']:.0%} readable, drift "
+        say(f"   take {take['take']}: LTC on channel {ch}, {t['coverage']:.0%} readable, drift "
             f"{'?' if t['drift_ppm'] is None else t['drift_ppm']} ppm, {t['pieces']} piece(s)"
             + "".join(f"; SKIP at {s['mc_sec'] / 60:.2f} min ({s['lost_sec']:+.1f}s lost)" for s in t["skips"]))
+    if mixer["not_this_shoot"]:
+        nt = mixer["not_this_shoot"]
+        say(f"   {len(nt)} mixer take(s) not from this shoot, left out: "
+            + ", ".join(f"{t['take']} ({t['why']}{' ' + t['tc'] if t.get('tc') else ''})" for t in nt))
+    used = [t for t in mixer["takes"] if not t.get("error")]
+    if used and not roles:
+        say(f"   ⚠ {len(used)} mixer take(s) with timecode but no ROLES (which channel is whose mic): using camera audio")
     if mics:
         for m in mics:                                  # the multicam ends with its cameras: mics past it are cut there
             m["to_sec"] = min(m["to_sec"], sec(length))
@@ -289,7 +388,8 @@ def build_day(st: Dict[str, str]) -> dict:
            "mics": mics, "camera_audio": cams, "picture_clips": pics,
            "recordings": [{"from_sec": float(a), "to_sec": float(b)} for a, b in _c.merge_spans(pictures, Fraction(1, 2))],
            "label": label, "project": st.get("PROJECT") or "", "source": "folder", "folder": folder,
-           "start_tc": _c.frames_to_tc(origin, fps, drop), "mixer": mixer}
+           "start_tc": _c.frames_to_tc(origin, fps, drop), "mixer": mixer,
+           "atem": [{"input": c["cam"], "path": c["path"], "name": c["name"]} for c in aside]}
     # the day's audio, as prepare_multicam.pick_audio: mic WAVs, else Camera 1's own sound
     day["camera_audio_angles"] = sorted({c["angle"] for c in cams}, key=lambda a: (len(a), a))
     day["audio_source"], day["wav_mics"] = "wav", len(mics)

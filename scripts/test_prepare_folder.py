@@ -73,5 +73,44 @@ with tempfile.TemporaryDirectory() as d:
     day2 = json.load(open(os.path.join(out, "day_T2.json")))
     check("no roles → camera audio", day2["audio_source"] == "camera" and day2["mics"][0]["angle"] == "Camera 1")
 
+with tempfile.TemporaryDirectory() as d:
+    # the studio's real layout: cards in 4K/<letter> CAM, the ATEM's own recording beside them,
+    # a copy still in progress, and old takes on the mixer's card
+    shoot = os.path.join(d, "12-14-26")
+    clip(os.path.join(shoot, "4K", "A CAM", "451_1659.mov"), "10:00:00:00", 20)
+    clip(os.path.join(shoot, "4K", "B CAM", "A072R001.mov"), "10:00:01:00", 20)
+    os.makedirs(os.path.join(shoot, "4K", "C CAM"))
+    open(os.path.join(shoot, "4K", "C CAM", "C3159.MP4.ci-1797269166719.ingesting"), "wb").write(b"x" * 100)
+    open(os.path.join(shoot, "4K", "C CAM", "._C3159.MP4"), "wb").write(b"x" * 100)
+    atem = os.path.join(shoot, "Sess_12-14-26")
+    clip(os.path.join(atem, "CAM 1", "Sess_12-14-26 CAM 1 01.mp4"), "09:59:59:00", 20)
+    clip(os.path.join(atem, "CAM 6", "Sess_12-14-26 CAM 6 01.mp4"), "09:59:59:00", 20)
+    old_take = os.path.join(shoot, "AUDIO", "CQ-MT001")             # no timecode track
+    os.makedirs(old_take)
+    ltc.write_wav(os.path.join(old_take, "01MIC1.WAV"), 0.1 * np.sin(np.arange(SR * 15) / 10.0))
+    other_day = os.path.join(shoot, "AUDIO", "CQ-MT002")             # timecode, but 15:00
+    os.makedirs(other_day)
+    ltc.write_wav(os.path.join(other_day, "07IP7.WAV"), ltc.encode(15 * 3600 * 24, 360, FD))
+    ltc.write_wav(os.path.join(other_day, "01MIC1.WAV"), 0.1 * np.sin(np.arange(SR * 15) / 10.0))
+    good = os.path.join(shoot, "AUDIO", "CQ-MT003")                  # this shoot, LTC on a track named IP7
+    os.makedirs(good)
+    code = ltc.encode(864000 + 24, 360, FD)
+    ltc.write_wav(os.path.join(good, "07IP7.WAV"), code)
+    ltc.write_wav(os.path.join(good, "02MIC2.WAV"), 0.1 * np.sin(np.arange(len(code)) / 10.0))
+    out = os.path.join(d, "run")
+    r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), f"FOLDER={shoot}", "LABEL=L1",
+                        f"OUT_DIR={out}", "ROLES=2=Camera 1", "LTC_CHANNEL=5"], capture_output=True, text=True)
+    print(r.stdout[-1500:])
+    check("layout: ran", r.returncode == 0, r.stderr[-800:])
+    day = json.load(open(os.path.join(out, "day_L1.json")))
+    check("layout: letter folders + ATEM slate", day["angles"] == ["Camera 1", "Camera 2", "Camera 6"], day["angles"])
+    check("layout: in-progress and ._ files skipped", not any("C3159" in c["path"] for c in day["picture_clips"]))
+    check("layout: ATEM input 1 kept aside", [a["input"] for a in day["atem"]] == [1], day["atem"])
+    nt = {t["take"]: t["why"] for t in day["mixer"]["not_this_shoot"]}
+    check("layout: old takes left out", nt == {"CQ-MT001": "no timecode", "CQ-MT002": "not during the cameras"}, nt)
+    tk = day["mixer"]["takes"]
+    check("layout: LTC track found by decoding", len(tk) == 1 and tk[0]["ltc_channel"] == 7, tk)
+    check("layout: mic placed", len(day["mics"]) == 1 and day["mics"][0]["angle"] == "Camera 1", day["mics"])
+
 print("all passed" if not fails else f"{fails} failed")
 sys.exit(1 if fails else 0)
