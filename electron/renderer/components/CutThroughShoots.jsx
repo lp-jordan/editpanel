@@ -355,7 +355,7 @@ function CtNewShoot({ project, runFolder, onChooseRunFolder, onAdd, onBack, onMu
                   <span className="cts-line-what">Close-up</span>
                   <span className="cts-line-detail">
                     Camera 1 punched in on {probe.convo > 0 ? `Camera ${[5, 7, 8, 9].find((n) => !cams.includes(n) && !atem.includes(n))}` : 'Camera 2'}
-                    {probe.convo === 0 && (cams.includes(2) || atem.includes(2)) ? ' · the Camera 2 card moves to a free angle' : ''}
+                    {probe.convo === 0 && (cams.includes(2) || atem.includes(2)) ? ` · the Camera 2 card moves to Camera 3${cams.includes(3) ? ', the Camera 3 card to Camera 5' : ''}` : ''}
                   </span>
                 </div>
               )}

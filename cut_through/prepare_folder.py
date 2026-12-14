@@ -579,10 +579,15 @@ def build_day(st: Dict[str, str]) -> dict:
         used = {c["cam"] for c in clips}
         if not convo:
             if 2 in used:
-                moved = next(n for n in (3, 5, 7, 8, 9) if n not in used)
-                clips = [{**c, "cam": moved, "card_cam": 2} if c["cam"] == 2 else c for c in clips]
-                if a1_angle == "Camera 2":
-                    a1_angle = f"Camera {moved}"
+                # 1 = A cam, 2 = the punch-in, 3 = side (the Camera 2 card), 4 = slider, 5 = leftover (Jordan 2026-12-14)
+                moved = 3
+                spare = next(n for n in (5, 7, 8, 9) if n not in used) if 3 in used else None
+                re_cam = {2: 3, **({3: spare} if spare else {})}
+                clips = [{**c, "cam": re_cam[c["cam"]], "card_cam": c["cam"]} if c["cam"] in re_cam else c for c in clips]
+                if a1_angle in (f"Camera {k}" for k in re_cam):
+                    a1_angle = f"Camera {re_cam[int(a1_angle.split()[-1])]}"
+                if spare:
+                    notes.append(f"The Camera 3 card is Camera {spare} (Camera 3 is the side: the Camera 2 card)")
             punch = {"angle": "Camera 2", "of": "Camera 1", "zoom": zoom}
         else:
             punch = {"angle": f"Camera {next(n for n in (5, 7, 8, 9) if n not in used)}", "of": "Camera 1", "zoom": zoom}
