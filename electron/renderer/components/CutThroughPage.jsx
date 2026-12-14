@@ -626,6 +626,7 @@ function CtOvernightAdd({ project, onAdd, onClose }) {
   const [shift, setShift] = React.useState(0);
   const [delivery, setDelivery] = React.useState('');
   const [direction, setDirection] = React.useState('');
+  const [start, setStart] = React.useState('now');
   async function pick() {
     const r = await window.dialogAPI.pickFolder();
     if (!r || r.canceled) return;
@@ -661,6 +662,12 @@ function CtOvernightAdd({ project, onAdd, onClose }) {
               </div>
               <label className="ct-field">Label
                 <input type="text" value={label} onChange={(e) => setLabel(e.target.value)} />
+              </label>
+              <label className="ct-field">Start
+                <select value={start} onChange={(e) => setStart(e.target.value)}>
+                  <option value="now">Now, the footage is in</option>
+                  <option value="ingest">When copying stops (10 min quiet)</option>
+                </select>
               </label>
               {scan.channels.length > 0 && (
                 <>
@@ -698,7 +705,7 @@ function CtOvernightAdd({ project, onAdd, onClose }) {
           <span className="dim">{project || 'No Resolve project open'}</span>
           <button type="button" className="btn small" disabled={!scan || !label || !project}
             onClick={() => onAdd({ folder, label, project, roles: Object.fromEntries(Object.entries(roles).filter(([, a]) => a)),
-              ltcChannel: ltc, shiftFrames: Number(shift) || 0, delivery, direction })}>Add</button>
+              ltcChannel: ltc, shiftFrames: Number(shift) || 0, delivery, direction, waitForIngest: start === 'ingest' })}>Add</button>
         </div>
       </div>
     </div>
@@ -717,7 +724,7 @@ function CtOvernight({ headless, steps, project, busy, error, onAdd, onRun, onSt
   return (
     <section className="panel ct-panel ct-queue ct-overnight">
       <div className="ct-queue-head">
-        <h3 className="ct-step-title">Overnight</h3>
+        <h3 className="ct-step-title">Background</h3>
         <span className="ct-step-status">{items.length ? `${ready} of ${items.length} ready to build` : 'Empty'}</span>
         <div className="ct-step-actions">
           {!running && <button type="button" className="btn small ghost" disabled={busy} onClick={onAdd}>Add shoot folder</button>}
@@ -1571,7 +1578,7 @@ function CutThroughPage({ connected }) {
           <button type="button" className="btn small ghost ct-queue-open" disabled={!connected} onClick={() => setQueueShown(true)}>Queue</button>
         )}
         {!headless.items.length && !overnightShown && (
-          <button type="button" className="btn small ghost" onClick={() => setOvernightShown(true)}>Overnight</button>
+          <button type="button" className="btn small ghost" onClick={() => setOvernightShown(true)}>Background</button>
         )}
       </div>
 

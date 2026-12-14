@@ -97,6 +97,20 @@ for (const [rel, bytes] of [['CAM 1/A001.MXF', 10], ['CAM 2/B001.MP4', 10], ['CA
   assert.strictEqual(it2.error, 'No timecoded camera clips');
   console.log('✓ rerun: finished steps skipped; a failed Prep marks the run failed');
 
+  // ── footage already in: Start now skips the wait ──
+  prefs.cutThrough.headless.items = [];
+  let waited = 0;
+  eng.runPrep = async () => { touch(f.day); return snap(); };
+  fs.rmSync(f.day, { force: true });
+  const h3 = createHeadless({ eng, getPrefs: () => prefs, setPrefs: (p) => { prefs = { ...prefs, ...p }; }, emit: () => {},
+    now: () => clock, sleep: async () => { waited += 1; clock += 60 * 1000; } });
+  h3.add({ folder: shoot, project: 'ProjA', label: 'Now', waitForIngest: false });
+  h3.run();
+  await h3.whenIdle();
+  assert.strictEqual(prefs.cutThrough.headless.items[0].status, 'ready', prefs.cutThrough.headless.items[0].error);
+  assert.strictEqual(waited, 0, 'no wait for a folder whose footage is already in');
+  console.log('✓ start now: a folder already full of footage runs without the 10-min wait');
+
   fs.rmSync(TMP, { recursive: true, force: true });
   console.log('all passed');
 })().catch((err) => { console.error(err); process.exit(1); });

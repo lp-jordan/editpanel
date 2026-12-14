@@ -2882,7 +2882,7 @@ function createCutThrough(opts) {
   function notWhileQueued(fn) {
     return (...args) => {
       if (queue && queue.isRunning()) throw new Error('The queue is running — stop it first');
-      if (headless && headless.isRunning()) throw new Error('The overnight run is going — stop it first');
+      if (headless && headless.isRunning()) throw new Error('A background run is going — stop it first');
       return fn(...args);
     };
   }

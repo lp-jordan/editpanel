@@ -2833,7 +2833,7 @@ app.whenReady().then(() => {
     onHeadlessEnded: (r) => {
       if (!Notification.isSupported()) return;
       const body = `${r.ready} of ${r.total} shoot(s) planned${r.failed ? ` · ${r.failed} failed` : ''}`;
-      const n = new Notification({ title: r.ready ? 'Cut-through overnight: ready to Build' : 'Cut-through overnight stopped', body });
+      const n = new Notification({ title: r.ready ? 'Cut-through background run: ready to Build' : 'Cut-through background run stopped', body });
       n.on('click', () => { if (win) { win.show(); win.focus(); } });
       n.show();
     },

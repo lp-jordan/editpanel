@@ -1,6 +1,6 @@
 'use strict';
 /**
- * Cut-through headless (overnight) runs (plan: /Users/lpos/lp-app-ecosystem/docs/cut-through-headless-plan.md).
+ * Cut-through background (headless) runs (plan: /Users/lpos/lp-app-ecosystem/docs/cut-through-headless-plan.md).
  *
  * A run is a shoot FOLDER (CAM n + AUDIO/<take>), not a multicam: nothing here needs Resolve.
  * Each run waits until its folder stops changing (ingest finished), then Prep from the folder
@@ -90,10 +90,10 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
   }
   function state() { return { ...q, running, current, phases: PHASES }; }
   function changed() { save(); emit(); }
-  function guardIdle() { if (running) throw new Error('The overnight run is going — stop it first'); }
+  function guardIdle() { if (running) throw new Error('A background run is going — stop it first'); }
 
   /** One run: a folder, its label, the Resolve project it's built into, and Prep/Plan settings. */
-  function add({ folder, label, project, roles = {}, ltcChannel = 7, shiftFrames = 0, delivery = '', direction = '' } = {}) {
+  function add({ folder, label, project, roles = {}, ltcChannel = 7, shiftFrames = 0, delivery = '', direction = '', waitForIngest = true } = {}) {
     guardIdle();
     const dir = String(folder || '').trim();
     if (!dir || !fs.existsSync(dir)) throw new Error('Pick the shoot folder');
@@ -108,6 +108,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
     }
     const it = { folder: dir, label: name, project, roles: clean, ltcChannel: Number(ltcChannel) || 7,
       shiftFrames: Number(shiftFrames) || 0, delivery: String(delivery || ''), direction: String(direction || '').slice(0, 4000),
+      waitForIngest: waitForIngest !== false,
       status: 'queued', phase: null, done: {}, error: null, result: null, addedAt: now() };
     eng.saveHeadless(name, it);
     q.items.push(it);
@@ -169,7 +170,9 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
     current = { label: it.label, phase };
     changed();
     if (phase === 'wait') {
-      await waitQuiet(it);
+      if (it.waitForIngest === false) {            // footage already in: start now
+        if (!scanFolder(it.folder).files) throw new Error('The shoot folder is empty');
+      } else await waitQuiet(it);
     } else if (phase === 'prep') {
       snap = await eng.runPrep({});
       if (snap.steps.prep.status !== 'done') throw new Error(snap.steps.prep.error || `Prep ${snap.steps.prep.status}`);
