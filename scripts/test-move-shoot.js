@@ -1,5 +1,5 @@
 'use strict';
-/** Move a planned shoot to another Resolve project, then build it there (the real engine, a stand-in Resolve):
+/** A planned shoot builds into whichever Resolve project is open (the real engine, a stand-in Resolve):
  *  node scripts/test-move-shoot.js */
 const assert = require('assert');
 const fs = require('fs');
@@ -32,17 +32,19 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     angleRoles: { WRONG: { 'Camera 1': 'side', 'Camera 2': 'closeup' }, RIGHT: { 'Camera 1': 'wide', 'Camera 2': 'other' } },
     angleRules: { WRONG: { [shoot]: [{ from: 'Camera 1', to: 'Camera 2' }] } }, headless: { items: [item] } } };
   const sent = [];
-  const c = createCutThrough({
+  const make = (onStep = async () => {}) => createCutThrough({
     sendWorkerRequest: async (p) => {
       if (p.cmd === 'ct_list_multicams') return { data: { multicams: [], audio_timelines: [] } };
       if (p.cmd !== 'ct_run_step') return { data: {} };
       sent.push(p.settings.OUT_DIR);
+      await onStep();
       await sleep(20);
       return { data: { lines: ['ok'], error: null } };
     },
     broadcast: () => {}, getPrefs: () => prefs, setPrefs: (p) => { prefs = { ...prefs, ...p }; },
     pythonCmd: 'python3', desktopDir: path.join(TMP, 'desk'), filesDir: path.join(TMP, 'files'), packRoot: path.join(TMP, 'pack'), getPack: () => null
   });
+  const c = make();
   const it = () => c.snapshot().headless.items[0];
   const open = async (name) => { c.onProject(name); await sleep(30); };
   const go = (to) => c.headlessMove({ label: 'J', project: it().project, to });
@@ -51,14 +53,18 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await open('WRONG');
   const before = shows();
   await open('RIGHT');
-  assert.throws(() => c.headlessBuildAll({ labels: ['J'] }), /Open WRONG/);
-  assert.throws(() => go('ELSE'), /RIGHT is open in Resolve now/);
+  assert.throws(() => c.headlessBuildAll({ labels: ['J'], project: 'WRONG' }), /RIGHT is open in Resolve now, not WRONG/);
+  await assert.rejects(() => go('ELSE'), /RIGHT is open in Resolve now/);
 
   // a run by that name is already there: nothing moves
   const to = path.join(runs, 'RIGHT', 'J');
   fs.mkdirSync(to, { recursive: true });
   fs.writeFileSync(path.join(to, 'mine.txt'), 'x');
-  assert.throws(() => go('RIGHT'), /already a run in/);
+  await assert.rejects(() => go('RIGHT'), /already a run in/);
+  // Build says the same, and the shoot stays as it was
+  c.headlessBuildAll({ labels: ['J'], project: 'RIGHT' });
+  while (c.snapshot().buildAll) await sleep(20);
+  assert.ok(/already a run in/.test(it().built.error) && sent.length === 0);
   assert.ok(it().project === 'WRONG' && fs.existsSync(path.join(dir, 'J_plan.json')) && fs.existsSync(path.join(to, 'mine.txt')));
   fs.rmSync(to, { recursive: true });
 
@@ -66,14 +72,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const write = fs.writeFileSync;
   let hit = 0;
   fs.writeFileSync = (f, ...a) => { if (String(f).endsWith('day_J.json') && !hit) { hit = 1; throw new Error('disk full'); } return write(f, ...a); };
-  assert.throws(() => go('RIGHT'), /disk full/);
+  await assert.rejects(() => go('RIGHT'), /disk full/);
   fs.writeFileSync = write;
   assert.ok(hit && it().project === 'WRONG' && !fs.existsSync(to));
   assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'J_plan.json'), 'utf8')).review_file, path.join(dir, 'review_J.json'));
   assert.strictEqual(JSON.parse(fs.readFileSync(path.join(dir, 'day_J.json'), 'utf8')).project, 'WRONG');
 
   // the move
-  go('RIGHT');
+  await go('RIGHT');
   assert.deepStrictEqual([it().project, it().status, it().runDir], ['RIGHT', 'ready', to]);
   assert.ok(!fs.existsSync(dir));
   const plan = JSON.parse(fs.readFileSync(path.join(to, 'J_plan.json'), 'utf8'));
@@ -92,7 +98,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await open('WRONG');
   const rename = fs.renameSync;
   fs.renameSync = () => { throw Object.assign(new Error('cross-device'), { code: 'EXDEV' }); };
-  go('WRONG');
+  await go('WRONG');
   fs.renameSync = rename;
   const dir2 = path.join(runs2, 'WRONG', 'J');
   assert.strictEqual(it().runDir, dir2);
@@ -101,18 +107,55 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   assert.ok(fs.existsSync(path.join(to, 'words_J.json')), 'a copy leaves the first one');
   console.log('✓ move: to another drive it is copied, times kept');
 
-  // it builds where it is now, and then stays there
-  c.headlessBuildAll({ labels: ['J'] });
+  // Build from a third project that has no run folder yet: the files come along, into the same run folder
+  await open('THIRD');
+  c.headlessBuildAll({ project: 'THIRD' });
   while (c.snapshot().buildAll) await sleep(20);
+  const dir3 = path.join(runs2, 'THIRD', 'J');
   assert.ok(it().built.ok, it().built.error);
-  assert.ok(sent.length && sent.every((d) => d === dir2), sent.join());
+  assert.deepStrictEqual([it().project, it().runDir, prefs.cutThrough.runFolders.THIRD], ['THIRD', dir3, runs2]);
+  assert.ok(sent.length && sent.every((d) => d === dir3), sent.join());
+  // built: it stays there, and its name can be used again elsewhere
   await open('RIGHT');
-  assert.throws(() => go('RIGHT'), /already built in WRONG/);
-  // the run folder can't be reached: say so, rather than start over in an empty one
-  delete it().built;
-  prefs.cutThrough.runFolders.WRONG = path.join(TMP, 'gone');
-  assert.throws(() => c.headlessMove({ label: 'J', project: 'WRONG', to: 'RIGHT' }), /Run folder not found|already built/);
-  console.log('✓ move: builds in the new project; a built shoot stays');
+  await assert.rejects(() => go('RIGHT'), /already built in THIRD/);
+  assert.throws(() => c.headlessBuildAll({ labels: ['J'] }), /Open THIRD in Resolve to build it again/);
+  c.headlessAdd({ folder: shoot, label: 'J', project: 'RIGHT' });
+  assert.throws(() => c.headlessAdd({ folder: shoot, label: 'J', project: 'WRONG' }), /already in the list/);
+  c.headlessRemove({ label: 'J', project: 'RIGHT' });
+  console.log('✓ build: goes into the project that is open, and stays there');
+
+  // Resolve goes to another project between two builds: the second isn't built into it
+  const two = ['K', 'L', 'M'].map((n) => {
+    const d = path.join(runs2, 'WRONG', n);
+    fs.mkdirSync(d, { recursive: true });
+    put(d, `day_${n}.json`, fs.readFileSync(path.join(dir3, 'day_J.json'), 'utf8').replace(/"J"/g, `"${n}"`), 1000);
+    put(d, `${n}_plan.json`, '{"multicam":"x","fps":24,"video":[]}', 3000);
+    return { ...item, label: n, project: 'WRONG', done: { ...item.done }, built: undefined };
+  });
+  prefs = { cutThrough: { ...prefs.cutThrough, headless: { items: two } } };
+  sent.length = 0;
+  let c2 = null;
+  c2 = make(async () => { if (sent.length === 3) c2.onProject('WRONG'); });
+  c2.onProject('RIGHT');
+  await sleep(30);
+  c2.headlessBuildAll({ project: 'RIGHT' });
+  while (c2.snapshot().buildAll) await sleep(20);
+  const [k, l, m] = c2.snapshot().headless.items;
+  assert.ok(k.built.ok && k.project === 'RIGHT', k.built.error);
+  assert.ok(!l.built.ok && /WRONG is open in Resolve now, not RIGHT/.test(l.built.error) && l.project === 'WRONG');
+  assert.ok(sent.every((d) => d === path.join(runs, 'RIGHT', 'K')), sent.join());
+  assert.strictEqual(m.project, 'WRONG');
+  assert.strictEqual(c2.snapshot().project, 'WRONG', 'the page follows Resolve again');
+  // …and during a build: the steps after it don't run in the other project
+  await sleep(30);
+  sent.length = 0;
+  const c3 = make(async () => { if (sent.length === 1) c3.onProject('RIGHT'); });
+  c3.onProject('WRONG');
+  await sleep(30);
+  c3.headlessBuildAll({ labels: ['M'], project: 'WRONG' });
+  while (c3.snapshot().buildAll) await sleep(20);
+  assert.ok(/RIGHT was opened in Resolve during the Build of M/.test(c3.snapshot().headless.items[2].built.error) && sent.length === 1, c3.snapshot().headless.items[2].built.error);
+  console.log('✓ build all: another project opened part way stops the rest from going into it');
   fs.rmSync(TMP, { recursive: true, force: true });
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

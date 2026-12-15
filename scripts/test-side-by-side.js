@@ -56,11 +56,12 @@ json.dump({"label": label, "words": []}, open(os.path.join(out, "words_%s.json" 
 
   const item = (label, status) => ({ folder: shoots[label], label, project: PROJECT, roles: {}, ltcChannel: 7, shiftFrames: 0, delivery: '', direction: '',
     waitForIngest: false, waitForCards: false, status, phase: null, done: {}, error: null, result: null, addedAt: 1 });
-  let prefs = { cutThrough: { pipelineDir: pipe, wxPython: PY, runFolders: { [PROJECT]: runs },
+  let prefs = { cutThrough: { pipelineDir: pipe, wxPython: PY, runFolders: { [PROJECT]: runs }, lposProjects: { [PROJECT]: { id: 'linked', name: 'Linked' } },
     headless: { items: [item('A', 'ready'), item('B', 'queued')] } } };
   const sent = [];
   let building = 0;
   const done = [];
+  const slates = [];
   const c = createCutThrough({
     sendWorkerRequest: async (p) => {
       if (p.cmd === 'ct_list_multicams') return { data: { multicams: [], audio_timelines: [], project: PROJECT } };
@@ -74,6 +75,7 @@ json.dump({"label": label, "words": []}, open(os.path.join(out, "words_%s.json" 
     },
     broadcast: () => {}, getPrefs: () => prefs, setPrefs: (p) => { prefs = { ...prefs, ...p }; },
     pythonCmd: PY, desktopDir: path.join(TMP, 'desk'), filesDir: path.join(TMP, 'files'), packRoot: path.join(TMP, 'pack'), getPack: () => null,
+    getLpos: () => ({ listProjects: async () => ({ projects: [{ id: 'linked', name: 'Linked' }] }), getSlateNotes: async (id) => { slates.push(id); return { notes: [] }; } }),
     onShootDone: (r) => done.push(r)
   });
   c.onProject(PROJECT);
@@ -120,7 +122,9 @@ json.dump({"label": label, "words": []}, open(os.path.join(out, "words_%s.json" 
   assert.ok(fs.existsSync(path.join(dirB, 'words_B.json')), 'B transcribed into its own folder');
   assert.ok(!fs.existsSync(path.join(dirA, 'words_B.json')) && !fs.existsSync(path.join(dirB, 'A_plan.json')));
   assert.strictEqual(fs.readFileSync(path.join(dirA, 'day_A.json'), 'utf8'), dayA, 'A untouched by the run');
-  assert.strictEqual(items().B.phase, 'videos');                              // no LPOS here: it stops at the slate, as it should
+  // no recording date: it stops at the slate, and never borrows the slate linked to the Resolve project that's open
+  assert.strictEqual(items().B.phase, 'videos');
+  assert.ok(/no recording date/.test(items().B.error) && slates.length === 0, `${items().B.error} ${slates}`);
   assert.deepStrictEqual(done.map((r) => [r.label, r.status, r.more]), [['B', 'failed', false]]);
   assert.strictEqual(c.snapshot().bg, null);
   assert.strictEqual(c.snapshot().label, 'A', 'the page kept its shoot');

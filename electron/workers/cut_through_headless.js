@@ -268,24 +268,25 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
     if (!onShoot || !['ready', 'approve', 'failed'].includes(it.status)) return;
     try { onShoot(it, q.items.some((x) => x !== it && !x.finishedAt && !DONE.includes(x.status))); } catch (_) { /* never stops the run */ }
   }
-  /** A shoot by name (and project: two projects can use one name). */
-  const find = (label, project) => q.items.find((it) => it.label === label && (!project || it.project === project));
+  /** A shoot by name; a built one keeps its name in its project, so without a project the unbuilt one is meant. */
+  const find = (label, project) => q.items.find((it) => it.label === label && (project ? it.project === project : !it.built))
+    || (project ? undefined : q.items.find((it) => it.label === label));
   /** Changing a shoot on the list is fine beside the run, unless the run or Build has that one. */
   function guardFree(it) {
     if (holds(it.label, it.project)) throw new Error(`${it.label} is in the background run — stop the run first`);
     if (lockedBy(it)) throw new Error(`${it.label}: ${lockedBy(it)} is still running`);
   }
 
-  /** One run: a folder, its label, the Resolve project it's built into, and Prep/Plan settings. */
+  /** One run: a folder, its label, the project whose run folder its files are in, and Prep/Plan settings. */
   function add({ folder, label, project, roles = {}, ltcChannel = 7, shiftFrames = 0, delivery = '', direction = '', waitForIngest = true,
     waitForCards = false } = {}) {
     const dir = String(folder || '').trim();
     if (!dir || !fs.existsSync(dir)) throw new Error('Pick the shoot folder');
-    if (!project) throw new Error('Open the Resolve project this shoot is built into first');
+    if (!project) throw new Error('Open a Resolve project first');   // only for the run folder: Build decides where it goes
     if (!eng.hasRunFolder(project)) throw new Error(`Choose a run folder for ${project} first`);
     const name = eng.sanitizeLabel(label || path.basename(dir));
     if (!name) throw new Error('Give the run a label');
-    if (q.items.some((it) => it.label === name && it.project === project)) throw new Error(`${name} is already in the list`);
+    if (q.items.some((it) => it.label === name && (it.project === project || !(it.built && it.built.ok)))) throw new Error(`${name} is already in the list`);
     const clean = {};
     for (const [ch, angle] of Object.entries(roles || {})) {
       if (/^\d+$/.test(String(ch)) && /^Camera \d+$/.test(String(angle || ''))) clean[String(Number(ch))] = String(angle);
@@ -321,13 +322,13 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
     return state();
   }
 
-  /** A shoot set up under the wrong Resolve project goes to another (a built one has its timelines in the old).
+  /** A shoot belongs to no Resolve project until it's built: its files go to the one it's built into (or opened in).
    *  moveFiles carries its run folder across first; if that fails the shoot stays where it was. */
-  function move({ label, project, to } = {}, moveFiles) {
+  function move({ label, project, to, building = false } = {}, moveFiles) {
     const it = find(label, project);
     if (!it) throw new Error('That shoot is gone from the list');
     if (!to || it.project === to) return state();
-    guardFree(it);
+    if (!building) guardFree(it);                   // Build itself brings it in
     if (it.built && it.built.ok) throw new Error(`${it.label} is already built in ${it.project}`);
     if (it.status === 'planning') throw new Error(`${it.label}'s plans aren't back yet — move it once they are`);
     if (!eng.hasRunFolder(to)) throw new Error(`Choose a run folder for ${to} first`);
@@ -480,8 +481,8 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
   }
 
   /** Build all (step 7): what Build did for a shoot — ok, error, when. A failed one is tried again next time. */
-  function markBuilt(label, info) {
-    const it = q.items.find((x) => x.label === label);
+  function markBuilt(label, info, project) {
+    const it = find(label, project);
     if (!it) return;
     it.built = { ...info, at: now() };
     it.finishedAt = null;                           // built again: back on the working list

@@ -1389,7 +1389,14 @@ function CutThroughPage({ connected }) {
   if (view !== 'classic') {
     const shootIt = view === 'shoot' ? headless.items.find((x) => x.label === shootLabel) : null;
     const hBusy = Boolean(ct.busy) || Boolean(queue.running);
-    const selectShoot = (it) => call('overnight', () => api.select({ mc: it.folder, label: it.label, source: 'folder' }));
+    // a shoot that isn't built belongs to no Resolve project: its files come to the one that's open
+    const selectShoot = async (it) => {
+      if (it.project !== ct.project) {
+        const res = await call('overnight', () => api.headlessMove({ label: it.label, project: it.project, to: ct.project }));
+        if (!res || res.ok === false) return null;
+      }
+      return call('overnight', () => api.select({ mc: it.folder, label: it.label, source: 'folder' }));
+    };
     const shootAct = {
       open: (it) => {
         setShootLabel(it.label);
@@ -1398,23 +1405,13 @@ function CutThroughPage({ connected }) {
         if (!heldShoot(it) && !ct.busy && !ct.buildAll && it.project === ct.project
           && ['ready', 'approve', 'planning'].includes(it.status) && ct.label !== it.label) selectShoot(it);
       },
-      build: (it) => call('overnight', () => api.headlessBuildAll({ labels: [it.label] })),
+      build: (it) => call('overnight', () => api.headlessBuildAll({ labels: [it.label], project: ct.project })),
       approve: (it) => call('overnight', () => api.headlessApprove({ label: it.label })),
       resume: (it) => call('overnight', () => api.headlessRun(it.label)),
       startOver: (it) => call('overnight', () => api.headlessRun(it.label, true)),
       stop: () => call('overnight', () => api.headlessStop()),
-      stepByStep: async (it) => { await selectShoot(it); setView('classic'); },
+      stepByStep: async (it) => { if (await selectShoot(it)) setView('classic'); },
       openFolder: (p) => call('overnight', () => api.openFile(p)),
-      // the project that's open needs its run folder first
-      move: async (it) => {
-        if (!runFolder) {
-          const picked = await window.dialogAPI.pickFolder();
-          if (!picked || picked.canceled) return;
-          const set = await call('overnight', () => api.setRunFolder({ folder: picked.folderPath }));
-          if (!set || set.ok === false) return;
-        }
-        await call('overnight', () => api.headlessMove({ label: it.label, project: it.project, to: ct.project }));
-      },
       finish: (it, done) => call('overnight', () => api.headlessFinish({ label: it.label, project: it.project, done })),
       remove: (it) => call('overnight', () => api.headlessRemove(it.label, it.project))
     };
@@ -1445,10 +1442,9 @@ function CutThroughPage({ connected }) {
             onStartOver={() => shootAct.startOver(shootIt)}
             onStop={() => call('overnight', () => api.headlessStop())}
             onApprove={() => call('overnight', () => api.headlessApprove({ label: shootIt.label }))}
-            onBuild={() => call('overnight', () => api.headlessBuildAll({ labels: [shootIt.label] }))}
+            onBuild={() => shootAct.build(shootIt)}
             onLoadVideos={() => selectShoot(shootIt)}
             onStepByStep={() => shootAct.stepByStep(shootIt)}
-            onMove={() => shootAct.move(shootIt)}
             onFinish={async () => { await shootAct.finish(shootIt, !shootIt.finishedAt); setView('shoots'); }}
             onRemove={async () => { await shootAct.remove(shootIt); setView('shoots'); }} />
         ) : (
@@ -1464,7 +1460,7 @@ function CutThroughPage({ connected }) {
             onNew={() => setView('new')}
             act={shootAct}
             onOpen={shootAct.open}
-            onBuildAll={() => call('overnight', () => api.headlessBuildAll())}
+            onBuildAll={() => call('overnight', () => api.headlessBuildAll({ project: ct.project }))}
             onRun={() => call('overnight', () => api.headlessRun())}
             onStop={() => call('overnight', () => api.headlessStop())}
             onStepByStep={() => setView('classic')} />

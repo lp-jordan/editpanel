@@ -1276,14 +1276,21 @@ function createCutThrough(opts) {
   }
 
   /**
-   * Move a background shoot to the Resolve project that's open (it was added with another one open): its run
-   * folder, and the camera roles and cut rules it was planned with. Nothing is transcribed or planned again.
+   * Bring a background shoot into the Resolve project that's open, to build it there: its run folder, and the
+   * camera roles and cut rules it was planned with. Nothing is transcribed or planned again. A project with no
+   * run folder yet gets the one the shoot's files are in.
    */
-  function moveShoot({ label, project, to } = {}) {
+  async function moveShoot({ label, project, to, building = false } = {}) {
+    if (project === to) return;
+    if (to && to === s.project && !settings().runFolder) {
+      const folder = ((((getPrefs() || {}).cutThrough || {}).runFolders) || {})[project];
+      if (!folder || !fs.existsSync(folder)) throw new Error(`Run folder not found: ${folder || project}`);
+      await setRunFolder({ folder });
+    }
     if (!s.project) throw new Error('Open a Resolve project first');
-    if (to !== s.project) throw new Error(`${s.project} is open in Resolve now — try again`);   // it changed since the click
+    if (to !== s.project) throw new Error(`${s.project} is open in Resolve now, not ${to}`);   // it changed since the click
     if (s.busy) throw new Error(`${s.busy} is still running`);
-    headless.move({ label, project, to }, (it) => {
+    headless.move({ label, project, to, building }, (it) => {
       const p = (getPrefs() || {}).cutThrough || {};
       const dirOf = (proj) => path.join((p.runFolders || {})[proj], folderName(proj), it.label);
       const old = (p.runFolders || {})[project] ? dirOf(project) : null;
@@ -1406,6 +1413,8 @@ function createCutThrough(opts) {
   /** A Resolve-worker script inside the step that's already running (Build's morning steps). */
   async function workerStep(step, script, stepSettings) {
     const st = s.steps[step];
+    // the scripts work in whichever project is open: never carry on in another one
+    if (pendingProject && pendingProject !== s.project) return { lines: [], error: `${pendingProject} was opened in Resolve during the Build of ${s.label}` };
     try {
       const res = await sendWorkerRequest({ cmd: 'ct_run_step', pipeline_dir: settings().pipelineDir, script, settings: stepSettings, trace_id: st.traceId }, 'resolve');
       const data = res?.data || {};
@@ -1475,18 +1484,25 @@ function createCutThrough(opts) {
     return snapshot();
   }
 
-  /** Build all (step 7): every ready background shoot in the project Resolve has open, one after another,
+  /** Build all (step 7): every ready background shoot, into the project Resolve has open, one after another,
    *  with the normal Build (footage, multicam, every video, round 2, Check markers, bins). Built shoots
    *  are skipped next time; a failed one is tried again. */
-  function startBuildAll({ labels = null } = {}) {
+  function startBuildAll({ labels = null, project = null } = {}) {
     if (buildAll) throw new Error('Build all is already running');
     if (s.busy) throw new Error(`${s.busy} is still running`);
+    const into = s.project;
+    if (!into) throw new Error('Open the Resolve project to build into');
+    // the button names the project: it changed since the click
+    if (project && project !== into) throw new Error(`${into} is open in Resolve now, not ${project}`);
     // labels: Build one shoot (its page's Build); that one builds again even when built before
     const ready = (headless.state().items || []).filter((it) => it.status === 'ready'
       && (labels ? labels.includes(it.label) : !it.finishedAt && !(it.built && it.built.ok)));
+    const isBuilt = (it) => Boolean(it.built && it.built.ok);
     if (!ready.length) throw new Error('Nothing ready to build');
-    const here = ready.filter((it) => it.project === s.project);
-    if (!here.length) throw new Error(`Open ${ready[0].project} in Resolve to build it`);
+    // one that's built stays in its project; with the same name in both, the unbuilt one is meant
+    const fresh = ready.filter((it) => !isBuilt(it));
+    const here = fresh.length ? fresh : ready.filter((it) => it.project === into);
+    if (!here.length) throw new Error(`Open ${ready[0].project} in Resolve to build it again`);
     buildAll = { labels: here.map((it) => it.label), total: here.length, done: 0, current: null, results: [], skipped: ready.length - here.length };
     emit();
     (async () => {
@@ -1499,6 +1515,12 @@ function createCutThrough(opts) {
           let error = null;
           const t0 = Date.now();
           try {
+            if (s.project !== into) throw new Error(`${s.project} is open in Resolve now, not ${into}`);   // switched between two builds
+            if (it.project !== into) {
+              await moveShoot({ label: it.label, project: it.project, to: into, building: true });
+              it.project = into;
+            }
+            projectHeld = true;                        // the page stays on this shoot until its result is read
             select({ mc: it.folder, label: it.label, source: 'folder' });
             await runBuild({});
             const st = s.steps.build || {};
@@ -1517,7 +1539,9 @@ function createCutThrough(opts) {
             }
           } catch (_) { /* no Check */ }
           headless.markBuilt(it.label, { ok, error, took: Date.now() - t0, videos: videosToBuild().length, check,
-            names: videosToBuild().map((v) => ({ code: v.code || null, name: v.name })) });
+            names: videosToBuild().map((v) => ({ code: v.code || null, name: v.name })) }, it.project);
+          projectHeld = false;
+          applyPendingProject();
           buildAll.results.push({ label: it.label, ok, error });
           buildAll.done += 1;
           emit();
@@ -1525,6 +1549,7 @@ function createCutThrough(opts) {
       } finally {
         const r = buildAll;
         buildAll = null;
+        projectHeld = false;
         emit();
         if (onBuildAllEnded) {
           try { onBuildAllEnded({ built: r.results.filter((x) => x.ok).length, failed: r.results.filter((x) => !x.ok).length, skipped: r.skipped, results: r.results }); } catch (_) { /* never stops */ }
@@ -2241,9 +2266,10 @@ function createCutThrough(opts) {
     // again = the last Find's saved slate notes + offset (Join / Split): the LPOS slate is not read
     // again, so rows added since (another day on the same times of day) can't change every code
     // noSlate: skip LPOS's slate log (a background run naming videos from the Camera 6 read alone)
-    let lp = again ? (again.lpos || null) : noSlate ? null : settings().lposProject;
+    // in the background the open Resolve project says nothing about the shoot: only the date does
+    let lp = again ? (again.lpos || null) : noSlate || background ? null : settings().lposProject;
     let found_ = null;
-    // a folder run with no linked LPOS project: the slate logged on the shoot's date, from whichever project has it
+    // a background run, or a folder run with no linked LPOS project: the slate logged on the shoot's date, from whichever project has it
     if (!lp && !again && !noSlate && s.day && s.day.source === 'folder') {
       found_ = await slateByDate();
       if (found_) lp = found_.lp;
@@ -2251,7 +2277,7 @@ function createCutThrough(opts) {
     // a background run naming videos from LPOS alone: no slate found is a failed read, not "no slate"
     if (requireLpos && !again && !noSlate && !lp) {
       throw new Error(s.day && s.day.shoot_date ? `no LPOS slate notes from ${s.day.shoot_date} line up with this footage`
-        : `${s.project || 'this Resolve project'} isn't linked to an LPOS project and the footage has no recording date`);
+        : 'the footage has no recording date to find its LPOS slate by');
     }
     let notes = [];
     let first = '';
@@ -3237,7 +3263,7 @@ function createCutThrough(opts) {
     headlessAdd: (a) => { headless.add(a); return snapshot(); },
     headlessRemove: (a) => { headless.remove(a); return snapshot(); },
     headlessFinish: (a) => { headless.finish(a); return snapshot(); },
-    headlessMove: (a) => { moveShoot(a); return snapshot(); },
+    headlessMove: async (a) => { await moveShoot(a); return snapshot(); },
     headlessRun: ({ label, restart } = {}) => { headless.run({ label, restart }); return snapshot(); },
     headlessStop: () => { headless.stop(); return snapshot(); },
     headlessApprove: (a) => { headless.approve(a); return snapshot(); },

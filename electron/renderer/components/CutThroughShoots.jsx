@@ -188,10 +188,13 @@ function ctsCanResume(it) {
   return !it.built && ['failed', 'stopped', 'queued', 'waiting', 'planning'].includes(it.status);
 }
 
-/** Set up with another Resolve project open: it can go to the one that's open now (not once built there, or while its plans are out). */
-function ctsCanMove(it, { headless, buildAll, project }) {
-  return Boolean(project) && it.project !== project && !ctsHeld(it, headless) && it.status !== 'planning' && !(it.built && it.built.ok)
-    && !(buildAll && buildAll.labels && buildAll.labels.includes(it.label));
+/** Why a shoot can't be opened or built in the project that's open, or undefined. One that isn't built goes to
+ *  whichever project is open; a built one stays in its own. */
+function ctsElsewhere(it, project) {
+  if (!project) return 'Open a project in Resolve';
+  if (it.project === project) return undefined;
+  if (it.built && it.built.ok) return `Built in ${it.project}`;
+  return it.status === 'planning' ? 'When its plans are back' : undefined;
 }
 
 /** What can be done with a shoot right now: the right-click menu on the list. `act` = the page's actions. */
@@ -200,17 +203,16 @@ function ctsActions(it, { headless, buildAll, project, busy, act }) {
   const building = Boolean(buildAll && buildAll.labels && buildAll.labels.includes(it.label));
   const free = !held && !building;
   const built = Boolean(it.built && it.built.ok);
-  const here = it.project === project;
-  const elsewhere = here ? undefined : `Open ${it.project} in Resolve`;
+  const elsewhere = ctsElsewhere(it, project);
+  const here = !elsewhere;
   return [
     { label: 'Open', run: () => act.open(it) },
     it.status === 'approve' && { label: `Approve ${ctMoney((it.result || {}).estimate)}`, run: () => act.approve(it) },
-    it.status === 'ready' && free && !built && { label: 'Build', disabled: busy || Boolean(buildAll) || !here, title: elsewhere, run: () => act.build(it) },
+    it.status === 'ready' && free && !built && { label: project ? `Build in ${project}` : 'Build', disabled: busy || Boolean(buildAll) || !here, title: elsewhere, run: () => act.build(it) },
     it.status === 'running' && { label: 'Stop the run', run: () => act.stop() },
     free && ctsCanResume(it) && { label: 'Continue', disabled: busy && !(headless && headless.running), run: () => act.resume(it) },
     free && !it.built && { label: 'Start over', disabled: busy && !(headless && headless.running), run: () => act.startOver(it) },
     free && { label: 'Step by step', disabled: busy || Boolean(buildAll) || !here, title: elsewhere, run: () => act.stepByStep(it) },
-    ctsCanMove(it, { headless, buildAll, project }) && { label: `Move to ${project}`, disabled: busy, run: () => act.move(it) },
     '-',
     { label: 'Open footage folder', run: () => act.openFolder(it.folder) },
     it.runDir && { label: 'Open run folder', run: () => act.openFolder(it.runDir) },
@@ -275,7 +277,7 @@ function CtShoots({ headless, steps, buildAll, project, busy, error, live, act, 
   const cur = headless && headless.current;
   const pct = ctsPct(headless, steps);
   const stage = ctsSubStage(headless, steps);
-  const toBuild = items.filter((it) => it.status === 'ready' && !(it.built && it.built.ok) && it.project === project);
+  const toBuild = items.filter((it) => it.status === 'ready' && !(it.built && it.built.ok));
   const waiting = items.filter((it) => ['queued', 'stopped', 'failed', 'waiting'].includes(it.status));
   const openMenu = (e, it) => {
     e.preventDefault();
@@ -296,7 +298,8 @@ function CtShoots({ headless, steps, buildAll, project, busy, error, live, act, 
           : waiting.length > 0 && <CtsIconButton icon="play" label={waiting.some((it) => it.status !== 'queued') ? 'Continue' : 'Run'} onClick={onRun} />}
         <CtsIconButton icon="steps" label="Step by step" onClick={onStepByStep} />
         {!buildAll && toBuild.length > 0 && (
-          <button type="button" className="btn ghost" disabled={busy} onClick={onBuildAll}>Build all · {toBuild.length}</button>
+          <button type="button" className="btn ghost" disabled={busy || !project} title={project ? undefined : 'Open a project in Resolve'}
+            onClick={onBuildAll}>Build all {toBuild.length}{project ? ` in ${project}` : ''}</button>
         )}
         <CtsIconButton icon="plus" label="New cut-through" primary onClick={onNew} />
       </div>
@@ -310,7 +313,7 @@ function CtShoots({ headless, steps, buildAll, project, busy, error, live, act, 
               <div className="cts-card-top">
                 <div className="cts-card-name">
                   <span className="cts-name">{it.label}</span>
-                  <span className="cts-where" title={it.folder}>{it.project} · {it.folder}</span>
+                  <span className="cts-where" title={it.folder}>{it.built && it.built.ok ? `${it.project} · ` : ''}{it.folder}</span>
                 </div>
                 <span className={`cts-pill is-${tone}`}>{pill}</span>
               </div>
@@ -330,7 +333,7 @@ function CtShoots({ headless, steps, buildAll, project, busy, error, live, act, 
           {showDone && finished.map((it) => (
             <button key={keyOf(it)} type="button" className="cts-card cts-done-row" onClick={() => onOpen(it)} onContextMenu={(e) => openMenu(e, it)}>
               <span className="cts-name">{it.label}</span>
-              <span className="cts-where cts-grow" title={it.folder}>{it.project}</span>
+              <span className="cts-where cts-grow" title={it.folder}>{it.built && it.built.ok ? it.project : ''}</span>
               <span className="dim">{ctWhen(it.finishedAt)}</span>
             </button>
           ))}
@@ -572,7 +575,7 @@ function CtNewShoot({ project, runFolder, onChooseRunFolder, onAdd, onBack, onMu
       {addError && <div className="notice error">{addError}</div>}
       <div className="cts-foot">
         <span className="dim cts-grow">
-          {!project ? 'Open the Resolve project this shoot is built into' : !runFolder ? 'No run folder for this project' : `Into ${project}`}
+          {!project ? 'Open a Resolve project first' : !runFolder ? `No run folder for ${project}` : ''}
         </span>
         {project && !runFolder && <button type="button" className="btn ghost" onClick={onChooseRunFolder}>Choose run folder</button>}
         <button type="button" className="btn primary" disabled={!ready || probing}
@@ -617,7 +620,7 @@ function ctsStageDetail(it, k, buildAll) {
 
 const CTS_STATE_WORD = { done: 'Done', run: 'Working', need: 'Needs you', fail: 'Stopped', wait: 'Not yet' };
 
-function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack, onRun, onStartOver, onStop, onApprove, onBuild, onStepByStep, onLoadVideos, onMove, onFinish, onRemove }) {
+function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack, onRun, onStartOver, onStop, onApprove, onBuild, onStepByStep, onLoadVideos, onFinish, onRemove }) {
   const running = Boolean(headless && headless.running);
   const cur = headless && headless.current;
   // the run still has this one (a planned / stopped shoot is free while others run)
@@ -627,7 +630,8 @@ function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack
   const r = it.result || {};
   const built = it.built && it.built.ok;
   const isReady = it.status === 'ready' && !built;
-  const here = it.project === project;
+  const elsewhere = ctsElsewhere(it, project);
+  const here = !elsewhere;
   const loaded = ct.label === it.label && ct.source === 'folder' && ct.videos;
   const videos = loaded ? (ct.videos.videos || []) : [];
   const [pill, tone] = ctsPill(it, cur, buildAll, pct, ctsSubStage(headless, ct.bg && ct.bg.steps));
@@ -641,26 +645,18 @@ function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack
         {held && <CtsIconButton icon="stop" label="Stop the run" onClick={onStop} />}
         {!held && !buildAll && ctsCanResume(it) && <CtsIconButton icon="play" label="Continue" disabled={busy && !running} onClick={onRun} />}
         {!held && !buildAll && (
-          <CtsIconButton icon="steps" label={here ? 'Step by step' : `Step by step: open ${it.project} in Resolve first`} disabled={busy || !here} onClick={onStepByStep} />
+          <CtsIconButton icon="steps" label={here ? 'Step by step' : `Step by step: ${elsewhere}`} disabled={busy || !here} onClick={onStepByStep} />
         )}
         {it.status === 'approve' && r.estimate != null && (
           <button type="button" className="btn primary" onClick={onApprove}>Approve {ctMoney(r.estimate)}</button>
         )}
         {it.status === 'ready' && !buildAll && (
-          <button type="button" className={`btn ${built ? 'ghost' : 'primary'}`} disabled={busy || !here} title={here ? undefined : `Open ${it.project} in Resolve`}
-            onClick={onBuild}>{built ? 'Build again' : 'Build'}</button>
+          <button type="button" className={`btn ${built ? 'ghost' : 'primary'}`} disabled={busy || !here} title={elsewhere}
+            onClick={onBuild}>{built ? 'Build again' : project ? `Build in ${project}` : 'Build'}</button>
         )}
         {!held && !buildAll && !it.built && <CtMenu items={[{ label: 'Start over', disabled: busy && !running, onClick: onStartOver }]} />}
       </div>
       {error && <div className="notice error">{error}</div>}
-      {!here && project && !it.finishedAt && it.status === 'ready' && (
-        <div className="notice warning">
-          <span className="cts-grow">{built ? 'Built in' : 'Builds in'} {it.project}. {project} is open in Resolve</span>
-          {ctsCanMove(it, { headless, buildAll, project }) && (
-            <button type="button" className="btn small" disabled={busy} onClick={onMove}>Move to {project}</button>
-          )}
-        </div>
-      )}
 
       {(it.status === 'running' || (buildAll && buildAll.current === it.label)) && (
         <section className="panel cts-section"><CtsNow it={it} ct={ct} headless={headless} buildAll={buildAll} now={now} /></section>
@@ -731,7 +727,7 @@ function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack
           <div className="cts-review-head">
             <h3 className="cts-h cts-grow">Videos</h3>
             {!loaded && <button type="button" className="btn small ghost" disabled={busy || held || !here}
-              title={here ? undefined : `Open ${it.project} in Resolve`} onClick={onLoadVideos}>Show</button>}
+              title={elsewhere} onClick={onLoadVideos}>Show</button>}
           </div>
           {loaded && (
             <div className="cts-vlist">
@@ -751,7 +747,7 @@ function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack
       )}
 
       <div className="cts-foot">
-        <span className="dim cts-grow cts-where" title={it.folder}>{it.project} · {it.folder}</span>
+        <span className="dim cts-grow cts-where" title={it.folder}>{built ? `${it.project} · ` : ''}{it.folder}</span>
         {!held && !buildAll && <button type="button" className="btn small ghost" onClick={onFinish}>{it.finishedAt ? 'Move back to shoots' : 'Mark as done'}</button>}
         {!held && !buildAll && <CtsIconButton icon="trash" label="Remove from the list" onClick={onRemove} />}
       </div>
