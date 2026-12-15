@@ -10,7 +10,7 @@
  *
  * It drives the one-label engine in cut_through.js through `eng`, as the multicam queue does
  * (cut_through_queue.js), so every step writes the same run files as by hand. A step whose output
- * is newer than its input is skipped, so Run again resumes. A failed run is marked and the next goes.
+ * is newer than its input is skipped, so Continue picks up where it stopped. A failed run is marked and the next goes.
  * Saved in prefs (cutThrough.headless); the classic page and queue are untouched.
  */
 const fs = require('fs');
@@ -305,6 +305,16 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
     return state();
   }
 
+  /** The run's files moved or gone (the run folder was archived with the shoot, 2026-12-15): say where they
+   *  should be. Going on would quietly start over from Prep in a new, empty folder. */
+  function needFiles(it, f) {
+    const dir = eng.runDirOf ? eng.runDirOf(it) : null;
+    if (!eng.hasRunFolder(it.project)) throw new Error(`Run folder not found: ${dir || it.project} — put it back, then Continue`);
+    if (!it.force && it.done && it.done.prep && f && f.day && !fs.existsSync(f.day)) {
+      throw new Error(`${it.label}'s run files aren't in ${dir || path.dirname(f.day)} — put them back, then Continue (Start over makes them again)`);
+    }
+  }
+
   function readDay(file) {
     try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
   }
@@ -391,9 +401,11 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
         if (stopping) return;
         let snap;
         try {
+          needFiles(it, null);
           eng.useProject(it.project);
           eng.select({ mc: it.folder, label: it.label, source: 'folder' });
           snap = eng.snapshot();
+          needFiles(it, snap.files);
           const b0 = snap.videos && snap.videos.batch;
           if (!b0 || b0.id !== it.batchId) throw new Error('The sent batch is gone from this run');
           current = { label: it.label, phase: 'plan' };
@@ -460,9 +472,11 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
   }
 
   async function runPhase(it, phase) {
+    needFiles(it, null);
     eng.useProject(it.project);
     eng.select({ mc: it.folder, label: it.label, source: 'folder' });
     let snap = eng.snapshot();
+    needFiles(it, snap.files);
     if (fresh(phase, snap.files, it)) {
       it.done = { ...it.done, [phase]: true };
       return;
@@ -500,7 +514,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
       // stops only when both fail (Jordan 2026-12-14) — renaming every video by hand is worse than Run again
       const notes = [...((it.result && it.result.notes) || [])].filter((x) => !/no slate code|^Slate (log|angle) not read/.test(x));
       const why = (err) => (err && err.message) || String(err);
-      const stop = (detail) => new Error(`Slate not read (${detail}): connect LPOS, then Run again — Prep and Transcribe are kept`);
+      const stop = (detail) => new Error(`Slate not read (${detail}): connect LPOS, then Continue — Prep and Transcribe are kept`);
       if (snap.slateAngle) {
         let visualErr = null;
         let lposErr = null;
@@ -581,17 +595,21 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
     } catch { return false; }
   }
 
+  /** Start over: every step again, except waiting for a copy that has finished. */
+  const fromTop = (it) => ({ force: true, done: it.done && it.done.wait ? { wait: true } : {} });
+
   let runPromise = null;
-  /** label: Run again on one shoot — it starts over from Prep (Transcribe, Find videos and plans are
-   *  kept unless what they were made from changed). */
-  function run({ label } = {}) {
+  /** label: one shoot goes on from where it stopped; every step whose files are there is kept, and plans
+   *  already sent are collected, not sent again. restart: it starts over from Prep instead (the transcript
+   *  is kept when the sound didn't change). */
+  function run({ label, restart = false } = {}) {
     if (running) {
       // the list is going: this shoot joins it
       const it = label && find(label);
       if (!it) throw new Error('A background run is going — stop it first');
       guardFree(it);
       if (it.built) throw new Error(`${it.label} is built already`);
-      Object.assign(it, { status: 'queued', phase: null, error: null, finishedAt: null, force: true });
+      Object.assign(it, { status: 'queued', phase: null, error: null, finishedAt: null, ...(restart ? fromTop(it) : {}) });
       changed();
       return state();
     }
@@ -607,7 +625,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
     q.error = null;
     q.endedAt = null;
     q.items = q.items.map((it) => (!again.has(it.label) && (KEPT.includes(it.status) || it.finishedAt) ? it
-      : { ...it, status: 'queued', phase: null, error: null, finishedAt: null, ...(it.label === label && !it.built ? { force: true } : {}) }));
+      : { ...it, status: 'queued', phase: null, error: null, finishedAt: null, ...(restart && it.label === label && !it.built ? fromTop(it) : {}) }));
     eng.holdProject(true);
     changed();
     runPromise = loop();

@@ -1400,7 +1400,8 @@ function CutThroughPage({ connected }) {
       },
       build: (it) => call('overnight', () => api.headlessBuildAll({ labels: [it.label] })),
       approve: (it) => call('overnight', () => api.headlessApprove({ label: it.label })),
-      runAgain: (it) => call('overnight', () => api.headlessRun(it.label)),
+      resume: (it) => call('overnight', () => api.headlessRun(it.label)),
+      startOver: (it) => call('overnight', () => api.headlessRun(it.label, true)),
       stop: () => call('overnight', () => api.headlessStop()),
       stepByStep: async (it) => { await selectShoot(it); setView('classic'); },
       openFolder: (p) => call('overnight', () => api.openFile(p)),
@@ -1430,7 +1431,8 @@ function CutThroughPage({ connected }) {
         ) : shootIt ? (
           <CtShoot it={shootIt} ct={ct} headless={headless} buildAll={ct.buildAll || null} project={ct.project} busy={hBusy} error={errors.overnight} now={now}
             onBack={() => setView('shoots')}
-            onRun={() => call('overnight', () => api.headlessRun(shootIt.label))}
+            onRun={() => shootAct.resume(shootIt)}
+            onStartOver={() => shootAct.startOver(shootIt)}
             onStop={() => call('overnight', () => api.headlessStop())}
             onApprove={() => call('overnight', () => api.headlessApprove({ label: shootIt.label }))}
             onBuild={() => call('overnight', () => api.headlessBuildAll({ labels: [shootIt.label] }))}

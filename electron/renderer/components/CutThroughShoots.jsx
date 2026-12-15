@@ -183,6 +183,11 @@ function ctsHeld(it, headless) {
   return Boolean(headless && headless.running) && !it.finishedAt && !['ready', 'approve', 'failed', 'stopped'].includes(it.status);
 }
 
+/** It stopped part way (or hasn't run): Continue keeps every finished step. */
+function ctsCanResume(it) {
+  return !it.built && ['failed', 'stopped', 'queued', 'waiting', 'planning'].includes(it.status);
+}
+
 /** What can be done with a shoot right now: the right-click menu on the list. `act` = the page's actions. */
 function ctsActions(it, { headless, buildAll, project, busy, act }) {
   const held = ctsHeld(it, headless);
@@ -196,7 +201,8 @@ function ctsActions(it, { headless, buildAll, project, busy, act }) {
     it.status === 'approve' && { label: `Approve ${ctMoney((it.result || {}).estimate)}`, run: () => act.approve(it) },
     it.status === 'ready' && free && !built && { label: 'Build', disabled: busy || Boolean(buildAll) || !here, title: elsewhere, run: () => act.build(it) },
     it.status === 'running' && { label: 'Stop the run', run: () => act.stop() },
-    free && !it.built && { label: 'Run again', disabled: busy && !(headless && headless.running), run: () => act.runAgain(it) },
+    free && ctsCanResume(it) && { label: 'Continue', disabled: busy && !(headless && headless.running), run: () => act.resume(it) },
+    free && !it.built && { label: 'Start over', disabled: busy && !(headless && headless.running), run: () => act.startOver(it) },
     free && { label: 'Step by step', disabled: busy || Boolean(buildAll) || !here, title: elsewhere, run: () => act.stepByStep(it) },
     '-',
     { label: 'Open footage folder', run: () => act.openFolder(it.folder) },
@@ -280,7 +286,7 @@ function CtShoots({ headless, steps, buildAll, project, busy, error, live, act, 
         {buildAll && <span className="dim">Building {buildAll.current} · {buildAll.done + 1} of {buildAll.total}</span>}
         {running
           ? <CtsIconButton icon="stop" label="Stop" onClick={onStop} />
-          : waiting.length > 0 && <CtsIconButton icon="play" label="Run" onClick={onRun} />}
+          : waiting.length > 0 && <CtsIconButton icon="play" label={waiting.some((it) => it.status !== 'queued') ? 'Continue' : 'Run'} onClick={onRun} />}
         <CtsIconButton icon="steps" label="Step by step" onClick={onStepByStep} />
         {!buildAll && toBuild.length > 0 && (
           <button type="button" className="btn ghost" disabled={busy} onClick={onBuildAll}>Build all · {toBuild.length}</button>
@@ -598,7 +604,7 @@ function ctsStageDetail(it, k, buildAll) {
 
 const CTS_STATE_WORD = { done: 'Done', run: 'Working', need: 'Needs you', fail: 'Stopped', wait: 'Not yet' };
 
-function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack, onRun, onStop, onApprove, onBuild, onStepByStep, onLoadVideos, onFinish, onRemove }) {
+function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack, onRun, onStartOver, onStop, onApprove, onBuild, onStepByStep, onLoadVideos, onFinish, onRemove }) {
   const running = Boolean(headless && headless.running);
   const cur = headless && headless.current;
   // the run still has this one (a planned / stopped shoot is free while others run)
@@ -620,9 +626,7 @@ function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack
         <h2 className="section-title cts-grow" title={it.folder}>{it.label}</h2>
         <span className={`cts-pill is-${tone}`}>{pill}</span>
         {held && <CtsIconButton icon="stop" label="Stop the run" onClick={onStop} />}
-        {!held && !buildAll && (['failed', 'stopped', 'queued', 'waiting'].includes(it.status) || (['ready', 'approve'].includes(it.status) && !built)) && (
-          <CtsIconButton icon="play" label="Run again" disabled={busy && !running} onClick={onRun} />
-        )}
+        {!held && !buildAll && ctsCanResume(it) && <CtsIconButton icon="play" label="Continue" disabled={busy && !running} onClick={onRun} />}
         {!held && !buildAll && (
           <CtsIconButton icon="steps" label={here ? 'Step by step' : `Step by step: open ${it.project} in Resolve first`} disabled={busy || !here} onClick={onStepByStep} />
         )}
@@ -633,6 +637,7 @@ function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack
           <button type="button" className={`btn ${built ? 'ghost' : 'primary'}`} disabled={busy || !here} title={here ? undefined : `Open ${it.project} in Resolve`}
             onClick={onBuild}>{built ? 'Build again' : 'Build'}</button>
         )}
+        {!held && !buildAll && !it.built && <CtMenu items={[{ label: 'Start over', disabled: busy && !running, onClick: onStartOver }]} />}
       </div>
       {error && <div className="notice error">{error}</div>}
 
@@ -647,7 +652,7 @@ function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack
             <div key={s.k} className={`cts-stage is-${s.st}`}>
               <span className="cts-dot" />
               <span className="cts-stage-name">{s.label}</span>
-              <span className="cts-stage-detail">{ctsStageDetail(it, s.k, buildAll)}</span>
+              <span className="cts-stage-detail">{s.st === 'fail' && it.status === 'failed' && it.error && s.k !== 'sync' && s.k !== 'build' ? it.error : ctsStageDetail(it, s.k, buildAll)}</span>
               <span className="cts-stage-state">
                 {CTS_STATE_WORD[s.st]}
                 <i>{s.st === 'run' && <b style={{ width: `${pct != null ? Math.round(pct) : 100}%` }} />}</i>

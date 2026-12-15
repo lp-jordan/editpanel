@@ -3166,7 +3166,7 @@ function createCutThrough(opts) {
     headlessAdd: (a) => { headless.add(a); return snapshot(); },
     headlessRemove: (a) => { headless.remove(a); return snapshot(); },
     headlessFinish: (a) => { headless.finish(a); return snapshot(); },
-    headlessRun: ({ label } = {}) => { headless.run({ label }); return snapshot(); },
+    headlessRun: ({ label, restart } = {}) => { headless.run({ label, restart }); return snapshot(); },
     headlessStop: () => { headless.stop(); return snapshot(); },
     headlessApprove: (a) => { headless.approve(a); return snapshot(); },
     headlessBuildAll: (a) => { startBuildAll(a); return snapshot(); },

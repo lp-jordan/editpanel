@@ -135,9 +135,9 @@ for (const [rel, bytes] of [['CAM 1/A001.MXF', 10], ['CAM 2/B001.MP4', 10], ['CA
   await h.whenIdle();
   assert.deepStrictEqual(calls.filter((c) => ['prep', 'transcribe', 'videos'].includes(c[0])).map((c) => c[0]), ['prep', 'videos'], JSON.stringify(calls));
   console.log('✓ run again: a day file from before the punch-in is made again, transcript kept');
-  // Run again on one ready shoot: it starts over from Prep, the transcript kept
+  // Start over on one ready shoot: it starts over from Prep, the transcript kept
   calls.length = 0;
-  h.run({ label: prefs.cutThrough.headless.items[0].label });
+  h.run({ label: prefs.cutThrough.headless.items[0].label, restart: true });
   await h.whenIdle();
   assert.deepStrictEqual(calls.filter((c) => ['prep', 'transcribe', 'videos'].includes(c[0])).map((c) => c[0]), ['prep', 'videos'], JSON.stringify(calls));
   assert.ok(!prefs.cutThrough.headless.items[0].force, 'force cleared');
@@ -146,7 +146,7 @@ for (const [rel, bytes] of [['CAM 1/A001.MXF', 10], ['CAM 2/B001.MP4', 10], ['CA
   eng.runPrep = async () => snap({ steps: { prep: { status: 'failed', error: 'No timecoded camera clips' } } });
   prefs.cutThrough.headless.items[0].status = 'queued';
   const h2 = createHeadless({ eng, getPrefs: () => prefs, setPrefs: (p) => { prefs = { ...prefs, ...p }; }, emit: () => {}, now: () => clock, sleep: async () => {} });
-  h2.run();
+  h2.run({ label: prefs.cutThrough.headless.items[0].label, restart: true });      // its day file was deleted on purpose
   await h2.whenIdle();
   const it2 = prefs.cutThrough.headless.items[0];
   assert.strictEqual(it2.status, 'failed');
@@ -347,6 +347,36 @@ for (const [rel, bytes] of [['CAM 1/A001.MXF', 10], ['CAM 2/B001.MP4', 10], ['CA
     assert.ok(!ran.includes('D4'));
     assert.ok(ran.includes('D1'), 'D1 ran in the run that was going');
     console.log('✓ done: passed by, brought back; remove and run again beside a run');
+  }
+
+  // ── Continue: the run files went missing while a batch was out (folder archived), then came back ──
+  {
+    prefs.cutThrough.headless.items = [];
+    for (const p of [f.day, f.words, f.videos]) touch(p);
+    fs.writeFileSync(f.day, '{"punch":null}');
+    for (const [k, p] of [f.day, f.words, f.videos].entries()) fs.utimesSync(p, 1000 + k, 1000 + k);
+    let folder = true;
+    batch = { status: 'in_progress', id: 'msgbatch_paid', collected: false, estimate, ids: ['a', 'b'] }; refreshes = 5;
+    const h10 = createHeadless({ eng: { ...eng, hasRunFolder: () => folder, runDirOf: () => '/runs/E1' }, getPrefs: () => prefs,
+      setPrefs: (p) => { prefs = { ...prefs, ...p }; }, emit: () => {}, now: () => clock, sleep: async () => {} });
+    h10.add({ folder: shoot, project: 'ProjA', label: 'E1', waitForIngest: false });
+    const one = () => prefs.cutThrough.headless.items[0];
+    one().done = { wait: true, prep: true, transcribe: true, videos: true };
+    calls.length = 0;
+    folder = false;
+    h10.run({ label: 'E1' }); await h10.whenIdle();
+    assert.strictEqual(one().status, 'failed');
+    assert.ok(/Run folder not found: \/runs\/E1/.test(one().error), one().error);
+    folder = true;
+    fs.renameSync(f.day, `${f.day}.away`);
+    h10.run({ label: 'E1' }); await h10.whenIdle();
+    assert.ok(/run files aren't in/.test(one().error), one().error);
+    assert.ok(!calls.some((c) => ['prep', 'transcribe', 'videos', 'submit'].includes(c[0])), 'nothing started over');
+    fs.renameSync(`${f.day}.away`, f.day);
+    h10.run({ label: 'E1' }); await h10.whenIdle();
+    assert.strictEqual(one().status, 'ready', one().error);
+    assert.ok(!calls.some((c) => ['prep', 'transcribe', 'videos', 'submit'].includes(c[0])) && calls.some((c) => c[0] === 'refresh'), 'the paid batch is collected, nothing is redone');
+    console.log('✓ continue: missing run files stop it; once back, the sent batch is collected and nothing is redone');
   }
 
   fs.rmSync(TMP, { recursive: true, force: true });

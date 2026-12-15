@@ -223,7 +223,7 @@ contextBridge.exposeInMainWorld('cutThroughAPI', {
   headlessAdd: (payload) => ipcRenderer.invoke('cut-through:headless-add', payload),
   headlessRemove: (label, project) => ipcRenderer.invoke('cut-through:headless-remove', { label, project }),
   headlessFinish: (payload) => ipcRenderer.invoke('cut-through:headless-finish', payload),
-  headlessRun: (label) => ipcRenderer.invoke('cut-through:headless-run', { label }),
+  headlessRun: (label, restart) => ipcRenderer.invoke('cut-through:headless-run', { label, restart: Boolean(restart) }),
   headlessApprove: (payload) => ipcRenderer.invoke('cut-through:headless-approve', payload),
   headlessBuildAll: (payload) => ipcRenderer.invoke('cut-through:headless-build-all', payload),
   headlessFromIngest: (payload) => ipcRenderer.invoke('cut-through:headless-from-ingest', payload),
