@@ -33,6 +33,7 @@ class Hold extends Error {}
 const QUIET_MIN = 10;               // the folder must hold still this long before Prep (ingest done)
 const VIDEO_EXTS = new Set(['.mxf', '.mp4', '.mov']);
 const AUDIO_EXTS = new Set(['.wav', '.bwf']);
+const AUDIO_DIR_RE = /^(?:audio|CQ-?MT\s*\d+)$/i;   // AUDIO/…, or the mixer's take folders on their own
 const CAM_RE = /CAM\s*0*(\d+)/i;
 const LETTER_RE = /^([A-D])\s*[-_ ]?\s*CAM$/i;                    // "A CAM" → Camera 1
 const ATEM_FILE_RE = /\bCAM\s*0*(\d+)\s+\d+\.(?:mp4|mov)$/i;   // the ATEM's "<Session> CAM 1 01.mp4"
@@ -65,7 +66,7 @@ function scanFolder(folder) {
       if (e.isDirectory()) {
         if (e.name.toLowerCase() === 'cutthrough') continue;
         const n = folderCam(e.name);
-        walk(p, n != null ? n : cam, inAudio || /^audio$/i.test(e.name), depth + 1);
+        walk(p, n != null ? n : cam, inAudio || AUDIO_DIR_RE.test(e.name), depth + 1);
         continue;
       }
       const ext = path.extname(e.name).toLowerCase();
@@ -118,7 +119,7 @@ function wavInfo(fd) {
 }
 
 /** Levels of a channel file, in dBFS, from `blocks` short reads spread through it (first channel only). */
-function wavLevels(file, blocks = 40, blockSec = 0.25) {
+function wavLevels(file, blocks = 40, blockSec = 0.25, inOrder = false) {
   let fd = null;
   try {
     fd = fs.openSync(file, 'r');
@@ -146,12 +147,24 @@ function wavLevels(file, blocks = 40, blockSec = 0.25) {
       }
       out.push(n ? 10 * Math.log10(sum / n + 1e-12) : -120);
     }
-    return out.sort((a, b) => a - b);
+    return inOrder ? out : out.sort((a, b) => a - b);
   } catch (_) {
     return null;
   } finally {
     if (fd != null) try { fs.closeSync(fd); } catch (_) { /* closed */ }
   }
+}
+
+/** Two live mics: two people in turn, or one person with a backup? As Prep (prepare_folder.two_people). */
+function twoPeople(a, b) {
+  const la = wavLevels(a, 120, 0.25, true);
+  const lb = wavLevels(b, 120, 0.25, true);
+  if (!la || !lb) return false;
+  const top = la.map((v, k) => Math.max(v, lb[k]));
+  const floor = pctl([...top].sort((x, y) => x - y), 0.9) - 15;
+  const diff = la.map((v, k) => v - lb[k]).filter((_, k) => top[k] > floor);
+  const part = (f) => diff.filter(f).length / Math.max(1, diff.length);
+  return part((d) => d > 6) >= 0.05 && part((d) => d < -6) >= 0.05;
 }
 
 const pctl = (sorted, q) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.round(q * (sorted.length - 1))))];
@@ -172,7 +185,7 @@ function probeTakes(folder, { ltcChannel = 7, speakerTracks = [4, 5, 6] } = {}) 
       if (e.name.startsWith('.')) continue;
       const p = path.join(dir, e.name);
       if (e.isDirectory()) {
-        if (e.name.toLowerCase() !== 'cutthrough') walk(p, inAudio || /^audio$/i.test(e.name), depth + 1);
+        if (e.name.toLowerCase() !== 'cutthrough') walk(p, inAudio || AUDIO_DIR_RE.test(e.name), depth + 1);
         continue;
       }
       if (!inAudio || !AUDIO_EXTS.has(path.extname(e.name).toLowerCase()) || TEMP_RE.test(e.name)) continue;
@@ -200,18 +213,21 @@ function probeTakes(folder, { ltcChannel = 7, speakerTracks = [4, 5, 6] } = {}) 
       if (lv && pctl(lv, 0.9) > -50 && pctl(lv, 0.9) - pctl(lv, 0.1) > 10) live.push(Number(c));
     }
     live.sort((a, b) => a - b);
-    const speakers = live.filter((c) => speakerTracks.includes(c));
+    let speakers = live.filter((c) => speakerTracks.includes(c));
+    // a conversation on the two solo mics (Frenzy)
+    if (!speakers.length && live.length === 2 && live[0] === 1 && live[1] === 2 && twoPeople(chans[1], chans[2])) speakers = live;
     const kind = speakers.length >= 2 ? 'convo' : live.length ? 'solo' : 'silent';
-    return { take: path.basename(dir), timecode: hasTc, live, kind };
+    return { take: path.basename(dir), timecode: hasTc, live, kind, speakers };
   });
   const ours = anyTc ? list.filter((t) => t.timecode) : list;
   return {
     takes: list,
+    timecode: anyTc,
     shoot: ours.length,
     other: list.length - ours.length,
     solo: ours.filter((t) => t.kind === 'solo').length,
     convo: ours.filter((t) => t.kind === 'convo').length,
-    speakerTracks: [...new Set(ours.filter((t) => t.kind === 'convo').flatMap((t) => t.live.filter((c) => speakerTracks.includes(c))))].sort((a, b) => a - b)
+    speakerTracks: [...new Set(ours.filter((t) => t.kind === 'convo').flatMap((t) => t.speakers))].sort((a, b) => a - b)
   };
 }
 

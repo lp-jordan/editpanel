@@ -242,5 +242,41 @@ with tempfile.TemporaryDirectory() as d:
     r = subprocess.run(cmd, capture_output=True, text=True)
     check("all silent: stops and says so", r.returncode != 0 or "No sound" in r.stdout, r.stdout[-300:])
 
+with tempfile.TemporaryDirectory() as d:
+    # before the TC-1s: no LTC anywhere. CQ-MT003 is this shoot's (two people on ch 1 and 2, started 4 s in,
+    # the mixer lost 6 s at 50 s); CQ-MT001 is another day's. Its folders sit outside AUDIO (Lee Jenkins)
+    shoot = os.path.join(d, "notc")
+    n = 2880                                                      # ~120 s
+    secs = n * float(FD) + 1
+    turn = (np.arange(int(secs * SR)) // (7 * SR)) % 2             # they talk in turn, 7 s each
+    v = talk(31, secs)[: len(turn)]
+    m1, m2 = v * np.where(turn == 0, 1, 0.2), v * np.where(turn == 1, 1, 0.2)
+    lead = int(round(5 * float(FD) * SR))
+    mix = os.path.join(d, "mix3.wav")
+    ltc.write_wav(mix, np.concatenate([(m1 + m2)[lead:], np.zeros(lead)]) * 0.5)
+    for i in (1, 2, 3, 6):
+        frames_clip(os.path.join(shoot, "Sess", f"CAM {i}", f"Sess CAM {i} 01.mp4"), scene(40 + i, n), "10:00:00:00", mix)
+    for ch, x in ((1, m1), (2, m2)):
+        os.makedirs(os.path.join(shoot, "CQ-MT003"), exist_ok=True)
+        os.makedirs(os.path.join(shoot, "CQ-MT001"), exist_ok=True)
+        ltc.write_wav(os.path.join(shoot, "CQ-MT003", f"0{ch}MIC{ch}.WAV"), np.concatenate([x[4 * SR: 54 * SR], x[60 * SR: 118 * SR]]))
+        ltc.write_wav(os.path.join(shoot, "CQ-MT001", f"0{ch}MIC{ch}.WAV"), talk(70 + ch, 60)[: 60 * SR])
+    out = os.path.join(d, "run")
+    r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), f"FOLDER={shoot}", "LABEL=P1", f"OUT_DIR={out}"],
+                       capture_output=True, text=True)
+    print(r.stdout[-2200:])
+    check("no LTC: ran", r.returncode == 0, r.stderr[-800:])
+    day = json.load(open(os.path.join(out, "day_P1.json")))
+    tk = day["mixer"]["takes"]
+    check("no LTC: this shoot's take placed by sound", [(t["take"], t.get("placed_by")) for t in tk] == [("CQ-MT003", "sound")], tk)
+    check("no LTC: other day's take left out", [t["take"] for t in day["mixer"]["not_this_shoot"]] == ["CQ-MT001"], day["mixer"]["not_this_shoot"])
+    check("no LTC: ch 1 and 2 are two people", tk and tk[0]["roles"] == {"1": "Camera 2", "2": "Camera 3"}, tk)
+    one = [m for m in day["mics"] if m["mixer_channel"] == 1]
+    check("no LTC: cut where the mixer lost time", len(one) == 2 and abs(tk[0]["skips"][0]["lost_sec"] - 6) < 0.02
+          and abs(one[0]["to_sec"] - 54) < 0.6, (one, tk and tk[0]["skips"]))
+    check("no LTC: both pieces within a quarter frame", all(abs(m["file_zero_sec"] - z) < 0.011 for m, z in zip(one, (4, 10))), one)
+    check("no LTC: the ATEM's mix on A1, in step", day["a1_angle"] == "Camera 6" and
+          next(p for p in day["picture_clips"] if p["angle"] == "Camera 6")["start_tc"] == "10:00:00:05", day["a1_angle"])
+
 print("all passed" if not fails else f"{fails} failed")
 sys.exit(1 if fails else 0)

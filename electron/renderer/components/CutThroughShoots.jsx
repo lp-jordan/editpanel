@@ -372,6 +372,7 @@ function CtNewShoot({ project, runFolder, onChooseRunFolder, onAdd, onBack, onMu
   const [label, setLabel] = React.useState('');
   const [ltc, setLtc] = React.useState(7);
   const [speakers, setSpeakers] = React.useState(CTS_SPEAKERS.map(([t, c]) => ({ track: t, cam: c })));
+  const [auto, setAuto] = React.useState(CTS_SPEAKERS);      // what Prep would choose by itself
   const [speakersOpen, setSpeakersOpen] = React.useState(false);
   const [moreOpen, setMoreOpen] = React.useState(false);
   const [shift, setShift] = React.useState(0);
@@ -395,11 +396,15 @@ function CtNewShoot({ project, runFolder, onChooseRunFolder, onAdd, onBack, onMu
       const p = await api.probeAudio(r.folderPath);
       setProbing(false);
       setProbe(p && p.ok ? p.data : { failed: true });
+      const on12 = p && p.ok && p.data.speakerTracks.join() === '1,2';       // two people on the solo mics
+      const rows = on12 ? [['1', 'Camera 2'], ['2', 'Camera 3'], ['none', 'Camera 4']] : CTS_SPEAKERS;
+      setAuto(rows);
+      setSpeakers(rows.map(([t, c]) => ({ track: t, cam: c })));
     }
   }
   const cams = scan ? Object.keys(scan.cameras).map(Number).filter((n) => [1, 2, 3, 4].includes(n)).sort((a, b) => a - b) : [];
   const atem = scan ? Object.keys(scan.atem || {}).map(Number).sort((a, b) => a - b) : [];
-  const usual = speakers.every((s, k) => s.track === CTS_SPEAKERS[k][0] && s.cam === CTS_SPEAKERS[k][1]);
+  const usual = speakers.every((s, k) => s.track === auto[k][0] && s.cam === auto[k][1]);
   const known = probe && !probe.failed;
   // what the mixer holds decides what's asked: speakers only for conversations, delivery only for solos
   const hasConvo = !known || probe.convo > 0;
@@ -407,7 +412,8 @@ function CtNewShoot({ project, runFolder, onChooseRunFolder, onAdd, onBack, onMu
   const mixerLine = !scan || !scan.takes ? 'No mixer takes'
     : probing ? `${scan.takes} take${scan.takes === 1 ? '' : 's'} · checking the tracks…`
       : known ? [
-        `${probe.shoot} take${probe.shoot === 1 ? '' : 's'} this shoot`,
+        probe.timecode ? `${probe.shoot} take${probe.shoot === 1 ? '' : 's'} this shoot`
+          : `${probe.shoot} take${probe.shoot === 1 ? '' : 's'}, no timecode${Object.keys(scan.atem || {}).length ? ': placed by sound' : ''}`,
         probe.other ? `${probe.other} older on the card, left out` : null,
         probe.solo ? `${probe.solo} solo` : null,
         probe.convo ? `${probe.convo} conversation` : null
@@ -484,8 +490,8 @@ function CtNewShoot({ project, runFolder, onChooseRunFolder, onAdd, onBack, onMu
                 <>
                   <div className="cts-line">
                     <span className="cts-line-what">Speakers</span>
-                    <span className="cts-line-detail">{speakers.map((s, k) => `${k + 1}: ${s.track === 'none' ? 'no track' : `track ${s.track}`}, ${s.cam}`).join(' · ')}</span>
-                    {usual && <span className="cts-tag is-ok">Usual setup</span>}
+                    <span className="cts-line-detail">{speakers.filter((s) => s.track !== 'none').map((s, k) => `${k + 1}: track ${s.track}, ${s.cam}`).join(' · ')}</span>
+                    {usual && auto === CTS_SPEAKERS && <span className="cts-tag is-ok">Usual setup</span>}
                     <button type="button" className="btn small ghost" onClick={() => setSpeakersOpen(!speakersOpen)}>{speakersOpen ? 'Done' : 'Change'}</button>
                   </div>
                   {speakersOpen && (
