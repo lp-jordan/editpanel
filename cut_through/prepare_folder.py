@@ -625,7 +625,8 @@ def build_day(st: Dict[str, str]) -> dict:
     convo = any(len(r[3]) >= 2 for r in readings)
     solo = any(len(r[3]) == 1 for r in readings) or not readings
     punch, moved = None, None
-    zoom = float(st.get("PUNCH_ZOOM") or 1.9)
+    zoom = float(st.get("PUNCH_ZOOM") or 1.85)          # a safe start for most people (Jordan 2026-12-15)
+    punch_y = float(st.get("PUNCH_Y") or -400)          # Position Y as Resolve shows it, on a 1080 frame
     if st.get("PUNCH", "1") != "0" and solo and any(c["cam"] == 1 for c in clips):
         used = {c["cam"] for c in clips}
         if not convo:
@@ -639,10 +640,10 @@ def build_day(st: Dict[str, str]) -> dict:
                     a1_angle = f"Camera {re_cam[int(a1_angle.split()[-1])]}"
                 if spare:
                     notes.append(f"The Camera 3 card is Camera {spare} (Camera 3 is the side: the Camera 2 card)")
-            punch = {"angle": "Camera 2", "of": "Camera 1", "zoom": zoom}
+            punch = {"angle": "Camera 2", "of": "Camera 1", "zoom": zoom, "y": punch_y}
         else:
-            punch = {"angle": f"Camera {next(n for n in (5, 7, 8, 9) if n not in used)}", "of": "Camera 1", "zoom": zoom}
-        notes.append(f"Close-up: Camera 1 punched in on {punch['angle']} ({zoom:g}×, centred) — reframe it in the multicam"
+            punch = {"angle": f"Camera {next(n for n in (5, 7, 8, 9) if n not in used)}", "of": "Camera 1", "zoom": zoom, "y": punch_y}
+        notes.append(f"Close-up: Camera 1 punched in on {punch['angle']} ({zoom:g}×, Y {punch_y:g}) — reframe it in the multicam"
                      + (f"; the Camera 2 card is Camera {moved}" if moved else ""))
 
     angles = [f"Camera {n}" for n in sorted({c["cam"] for c in clips} | ({int(punch["angle"].split()[-1])} if punch else set()))]

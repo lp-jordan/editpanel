@@ -25,6 +25,7 @@ const SNAPSHOT_BIN = 'CT SNAPSHOT';
 const READ_MODEL = 'claude-haiku-5-5';
 const READ_CONCURRENCY = 4;
 const STALL_MS = 5 * 60 * 1000;               // no render progress this long: go on without it
+const START_MS = 90 * 1000;                   // how long Resolve gets to begin rendering
 const REACH = 24;                 // frames: a flag this close to a change counts as catching it (as Compare)
 const LINE_WORDS = 14;
 
@@ -344,6 +345,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
  * has stopped, Jordan 2026-12-02: "stuck in a rendering loop"). Don't wait forever: once Resolve
  * says nothing is rendering for a few polls, or no job has moved in STALL_MS, take what finished
  * (a non-final job whose file is on disk counts) and go on without the rest.
+ * "Nothing is rendering" only counts once it has begun: right after a Build, with other shoots running,
+ * Resolve hadn't started within three polls and Round 2 gave up after 4 s (Apollo, 2026-12-15). Until
+ * then it gets START_MS, and the start is asked for again now and then in case Resolve refused it.
  * Returns { outputs: {name: file}, notes } — outputs null when canceled.
  */
 async function renderAudio(ctx, names, dir) {
@@ -359,7 +363,8 @@ async function renderAudio(ctx, names, dir) {
   const ids = jobs.map((j) => j.job_id);
   const outputs = {};
   try {
-    await ask({ cmd: 'start_render', job_ids: ids });
+    const start = () => ask({ cmd: 'start_render', job_ids: ids });
+    await start();
     const fileFor = (job, j) => {
       let file = j && j.output_filename ? path.join(j.target_dir || dir, j.output_filename) : null;
       if (!file || !fs.existsSync(file)) {
@@ -368,7 +373,9 @@ async function renderAudio(ctx, names, dir) {
       }
       return file && fs.statSync(file).size > 0 ? file : null;
     };
-    let idle = 0, lastSig = '', lastMove = Date.now();
+    let idle = 0, lastSig = '', lastMove = Date.now(), begun = false;
+    const queuedAt = Date.now();
+    const startMs = ctx.startMs || START_MS;
     for (;;) {
       if (ctx.isCanceled()) { await ask({ cmd: 'stop_render' }).catch(() => {}); return { outputs: null, notes }; }
       const st = await ask({ cmd: 'render_status', job_ids: ids });
@@ -378,7 +385,13 @@ async function renderAudio(ctx, names, dir) {
       const sig = list.map((j) => `${j.status}:${j.percent}`).join('|');
       if (sig !== lastSig) { lastSig = sig; lastMove = Date.now(); }
       idle = st.rendering ? 0 : idle + 1;
-      const stalled = !st.all_terminal && (idle >= 3 || Date.now() - lastMove > STALL_MS);
+      begun = begun || Boolean(st.rendering) || list.some((j) => {
+        const job = jobs.find((x) => x.job_id === j.job_id);
+        return j.terminal || j.percent > 0 || Boolean(job && fileFor(job, j));
+      });
+      const neverBegan = !begun && Date.now() - queuedAt > startMs;
+      const stalled = !st.all_terminal && ((begun && idle >= 3) || neverBegan || Date.now() - lastMove > STALL_MS);
+      if (!begun && !stalled && idle % 5 === 0) await start();
       if (st.all_terminal || stalled) {
         if (stalled && st.rendering) await ask({ cmd: 'stop_render' }).catch(() => {});
         for (const j of list) {
@@ -389,7 +402,7 @@ async function renderAudio(ctx, names, dir) {
           if (file) outputs[job.name] = file;
           else notes.push(`Render of ${job.name}: ${j.terminal ? 'file not found' : `stalled at ${j.percent || 0}% (${j.status || 'no status'}), left out`}`);
         }
-        if (stalled) log(`Audio render stalled; going on with ${Object.keys(outputs).length} of ${list.length}`);
+        if (stalled) log(`Audio render ${neverBegan ? "didn't start" : 'stalled'}; going on with ${Object.keys(outputs).length} of ${list.length}`);
         break;
       }
       await sleep(ctx.pollMs || 2000);

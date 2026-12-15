@@ -75,7 +75,7 @@ async function runRound2(ctx) {
     if (!outputs) return null;
     notes.push(...rn);
     const ready = built.filter((b) => outputs[b.name]);
-    if (!ready.length) throw new Error('No audio render finished');
+    if (!ready.length) throw new Error(`No audio render finished${rn.length ? ` (${rn[0]})` : ''}`);
 
     // 3. listen
     phase('Round 2: listening to every cut');

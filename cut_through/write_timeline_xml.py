@@ -170,12 +170,13 @@ def promote_camera_sound(resources: str):
     return resources, promoted
 
 
+PUNCH_ZOOM, PUNCH_Y = 1.85, -400       # for a day file from before Prep saved "y" (its zoom was the old 1.9 default)
 PUNCH_BEFORE = ("note", "conform-rate", "timeMap", "adjust-crop", "adjust-corners", "adjust-conform")
 
 
 def add_punch_angle(resources: str, mc_name: str, punch: dict) -> str:
-    """The solo close-up as its own multicam angle: Camera 1's clips again, zoomed in (centred; Jordan
-    reframes it), so the imported copy of the multicam carries it (Jordan 2026-12-14: angle 2 = the
+    """The solo close-up as its own multicam angle: Camera 1's clips again, zoomed in and moved down (Jordan
+    reframes it per person), so the imported copy of the multicam carries it (Jordan 2026-12-14: angle 2 = the
     A cam's 4K punched in). Nothing changes when the multicam already has the angle (Round 2's export)."""
     if not punch:
         return resources
@@ -192,7 +193,10 @@ def add_punch_angle(resources: str, mc_name: str, punch: dict) -> str:
     angle = ET.fromstring(src.group(0))
     angle.set("name", punch["angle"])
     angle.set("angleID", uuid.uuid4().hex)
-    z = f"{float(punch.get('zoom') or 1.9):g}"
+    zoom, y = (punch.get("zoom") or PUNCH_ZOOM, punch["y"]) if punch.get("y") is not None else (PUNCH_ZOOM, PUNCH_Y)
+    z = f"{float(zoom):g}"
+    # FCPXML position is a percentage of the frame height: Resolve writes Y -362 as -33.5185
+    pos = f"0 {float(y) / 1080 * 100:.4f}"
     for el in list(angle):
         if el.tag not in ("asset-clip", "clip", "ref-clip", "video") or el.get("srcEnable") == "audio":
             continue
@@ -205,12 +209,12 @@ def add_punch_angle(resources: str, mc_name: str, punch: dict) -> str:
                     at = k + 1
             el.insert(at, tr)
         tr.set("scale", f"{z} {z}")
-        tr.set("position", tr.get("position") or "0 0")
+        tr.set("position", pos)
     new = ET.tostring(angle, encoding="unicode")
     num = lambda n: int(re.sub(r"\D", "", n) or 0)
     after = next((a for a in re.finditer(r'<mc-angle [^>]*name="([^"]+)"', body) if num(a.group(1)) > num(punch["angle"])), None)
     body = body[:after.start()] + new + body[after.start():] if after else body + new
-    print(f"  {punch['angle']}: {punch['of']} punched in {z}× (the solo close-up; reframe it in the multicam)")
+    print(f"  {punch['angle']}: {punch['of']} punched in {z}×, Y {float(y):g} (the solo close-up; reframe it in the multicam)")
     return resources[:m.start(2)] + body + resources[m.end(2):]
 
 
