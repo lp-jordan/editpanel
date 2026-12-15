@@ -278,5 +278,21 @@ with tempfile.TemporaryDirectory() as d:
     check("no LTC: the ATEM's mix on A1, in step", day["a1_angle"] == "Camera 6" and
           next(p for p in day["picture_clips"] if p["angle"] == "Camera 6")["start_tc"] == "10:00:00:05", day["a1_angle"])
 
+    check("no LTC: random pictures don't decide who is who", any("who is on which mic" in x for x in day["notes"]), day["notes"])
+    # now each close-up moves while its own person talks: ch 1's is Camera 3, not the usual Camera 2
+    rng = np.random.default_rng(5)
+    sec_turn = turn[np.minimum((np.arange(n) * float(FD) * SR).astype(int), len(turn) - 1)]
+    for i, mine in ((2, 1), (3, 0)):
+        pic = np.repeat(scene(50 + i, 1), n, axis=0).astype(np.int16)
+        amp = np.where(sec_turn == mine, 30, 6)
+        pic = np.clip(pic + (rng.normal(size=pic.shape) * amp.reshape(-1, *([1] * (pic.ndim - 1)))), 0, 255).astype(np.uint8)
+        frames_clip(os.path.join(shoot, "Sess", f"CAM {i}", f"Sess CAM {i} 01.mp4"), pic, "10:00:00:00", mix)
+    r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), f"FOLDER={shoot}", "LABEL=P1", f"OUT_DIR={out}"],
+                       capture_output=True, text=True)
+    check("who is who: ran", r.returncode == 0, r.stderr[-800:])
+    day = json.load(open(os.path.join(out, "day_P1.json")))
+    check("who is who: ch 1 is Camera 3's person", day["mixer"]["takes"][0]["roles"] == {"1": "Camera 3", "2": "Camera 2"}
+          and {m["mixer_channel"]: m["angle"] for m in day["mics"]} == {1: "Camera 3", 2: "Camera 2"}, (day["mixer"]["takes"], r.stdout[-900:]))
+
 print("all passed" if not fails else f"{fails} failed")
 sys.exit(1 if fails else 0)

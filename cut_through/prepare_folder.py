@@ -39,6 +39,8 @@ Settings (globals, or key=value on the command line):
            takes at the same time of day (another day on the mixer's card) the one that isn't the
            ATEM's is left out, and the ATEM's sound goes on A1 (day "a1_angle", the slate angle, moved
            to line up with the mixer — the ATEM's audio leads its picture). 0 = off.
+  WHO_CHECK  1 (default): without ROLES, a conversation's mics are paired with the close-ups by picture
+           (who_is_who.py: people move more while they talk). 0 = off.
   LTC_CHANNEL  7                                 AUDIO_SHIFT_FRAMES  0 (+ = mics later, the
                                                  wireless delay; measured on a real shoot)
   FFMPEG   ffmpeg to read clip timecode (env FFMPEG_PATH, else ffmpeg on the PATH)
@@ -321,8 +323,6 @@ def auto_roles(take: str, live: Dict[int, float], speakers: Dict[int, str], solo
     if len(solos) == 2 and not any(c in live for c in speakers) and files and two_people(files[solos[0]], files[solos[1]]):
         cams = [cam for _, cam in sorted(speakers.items()) if cam in angles][:2]       # a conversation on the solo mics
         if len(cams) == 2:
-            notes.append(f"Take {take}: a conversation on ch {solos[0]} and {solos[1]}: ch {solos[0]} is {cams[0]}'s person, "
-                         f"ch {solos[1]} is {cams[1]}'s — check who is who")
             return dict(zip(solos, cams))
     if solos:
         pick = max(solos, key=lambda c: live[c])
@@ -419,6 +419,7 @@ def place_by_picture(cards: List[dict], atem: List[dict], ffmpeg: str, folder: s
     for n in sorted({a["cam"] for a in use if a["cam"] != 6}):
         notes.append(f"Camera {n} comes from the ATEM's recording (no card for input {n})")
     res["atem_used"] = use
+    res["inputs_ok"] = all_matched
     return res
 
 
@@ -675,6 +676,33 @@ def build_day(st: Dict[str, str]) -> dict:
         else:
             notes.append("The ATEM's sound didn't match the mixer: A1 not set from the ATEM — check the stereo track")
 
+    # conversations: which close-up is on which mic's person, by who moves while they talk
+    if not roles and st.get("WHO_CHECK", "1") != "0":
+        import who_is_who
+        pictures: Dict[str, List[dict]] = {}
+        for c in clips:
+            if c["cam"] != 6:
+                pictures.setdefault(f"Camera {c['cam']}", []).append(c)
+        if check and check["inputs_ok"]:                 # the ATEM's own copy of a camera is far quicker to read
+            for a in {f"Camera {c['cam']}" for c in aside} & set(pictures):
+                pictures[a] = [c for c in aside if f"Camera {c['cam']}" == a]
+        for chans in sorted({tuple(sorted(r[3])) for r in readings if len(r[3]) >= 2}):
+            these = [r for r in readings if tuple(sorted(r[3])) == chans]
+            r = who_is_who.check(ffmpeg, [{**p, "start": place(x[2], k)[0], "rate": x[2]["rate"], "files": x[0]["files"]}
+                                          for x in these for k, p in enumerate(x[2]["pieces"])], pictures, these[0][3], fd, phase)
+            if r and r["sure"]:
+                if r["roles"] != these[0][3]:
+                    notes.append("Who is who, by picture: " + ", ".join(f"mic {c} is on {a}" for c, a in sorted(r["roles"].items())))
+                for x in these:
+                    x[3].update(r["roles"])
+                    x[1]["roles"] = {str(k): v for k, v in sorted(x[3].items())}
+                    x[1]["who"] = r["margin"]
+            else:
+                notes.append("Couldn't tell by picture who is on which mic: " +
+                             ", ".join(f"mic {c} taken as {a}" for c, a in sorted(these[0][3].items())) + " — check")
+            say("   who is who: " + (", ".join(f"ch {c} → {a}" for c, a in sorted(these[0][3].items()))) +
+                (f" (by picture, margin {r['margin']})" if r and r["sure"] else " (not confirmed by picture)"))
+
     heard = [t["take"] for t in mixer["takes"] if t.get("placed_by") == "sound"]
     if heard:
         notes.append(f"No timecode on mixer take{'s' if len(heard) > 1 else ''} {', '.join(heard)}: placed by sound in the ATEM's recording")
@@ -771,7 +799,7 @@ def build_day(st: Dict[str, str]) -> dict:
            "label": label, "project": st.get("PROJECT") or "", "source": "folder", "folder": folder,
            "start_tc": _c.frames_to_tc(origin, fps, drop), "mixer": mixer,
            "atem": [{"input": c["cam"], "path": c["path"], "name": c["name"]} for c in aside],
-           "picture_check": check and {k: v for k, v in check.items() if k != "atem_used"},
+           "picture_check": check and {k: v for k, v in check.items() if k not in ("atem_used", "inputs_ok")},
            "notes": notes, "a1_angle": a1_angle, "punch": punch,
            # the day most clips say they were recorded on (a camera with a wrong clock is outvoted): LPOS's slate by date
            "shoot_date": max(sorted({c.get("date") for c in clips if c.get("date")}),

@@ -491,7 +491,7 @@ function CtNewShoot({ project, runFolder, onChooseRunFolder, onAdd, onBack, onMu
                   <div className="cts-line">
                     <span className="cts-line-what">Speakers</span>
                     <span className="cts-line-detail">{speakers.filter((s) => s.track !== 'none').map((s, k) => `${k + 1}: track ${s.track}, ${s.cam}`).join(' · ')}</span>
-                    {usual && auto === CTS_SPEAKERS && <span className="cts-tag is-ok">Usual setup</span>}
+                    {usual && <span className="cts-tag is-ok">{auto === CTS_SPEAKERS ? 'Usual setup' : 'Checked by picture'}</span>}
                     <button type="button" className="btn small ghost" onClick={() => setSpeakersOpen(!speakersOpen)}>{speakersOpen ? 'Done' : 'Change'}</button>
                   </div>
                   {speakersOpen && (
