@@ -24,6 +24,7 @@
  * Output (slate_<LABEL>.json): { angle, box, reads: [{ from, to, code, sure }], frames, cost, … }.
  */
 
+const os = require('os');
 const { spawn } = require('child_process');
 const ocr = require('./cut_through_ocr');
 const { REFUSAL_FALLBACK, withRefusalFallback } = require('./cut_through_util');
@@ -59,6 +60,7 @@ const SLATE_BOX = { x: 0.215, y: 0.495, w: 0.13, h: 0.235, ocrMargin: [0.1, 0.25
 function run(ffmpeg, args, onProc) {
   return new Promise((resolve, reject) => {
     const p = spawn(ffmpeg, args, { windowsHide: true });
+    try { os.setPriority(p.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch (_) { /* never started */ }
     onProc(p);
     const chunks = [];
     let err = '';

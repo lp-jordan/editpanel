@@ -3,6 +3,7 @@
 A fake shoot: two timecoded camera clips and one mixer take whose LTC skips 6 s."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -45,7 +46,7 @@ with tempfile.TemporaryDirectory() as d:
     ltc.write_wav(os.path.join(take, "01MIC1.WAV"), 0.1 * np.sin(np.arange(len(code)) / 10.0))
     out = os.path.join(d, "run")
     r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), f"FOLDER={shoot}", "LABEL=T1",
-                        f"OUT_DIR={out}", "ROLES=1=Camera 2"], capture_output=True, text=True)
+                        f"OUT_DIR={out}", "PUNCH=0", "ROLES=1=Camera 2"], capture_output=True, text=True)
     print(r.stdout[-1500:])
     check("ran", r.returncode == 0, r.stderr[-800:])
     day = json.load(open(os.path.join(out, "day_T1.json")))
@@ -69,7 +70,7 @@ with tempfile.TemporaryDirectory() as d:
 
     # no ROLES: Camera 1's own sound
     r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), f"FOLDER={shoot}", "LABEL=T2",
-                        f"OUT_DIR={out}"], capture_output=True, text=True)
+                        f"OUT_DIR={out}", "PUNCH=0"], capture_output=True, text=True)
     day2 = json.load(open(os.path.join(out, "day_T2.json")))
     check("no roles → camera audio", day2["audio_source"] == "camera" and day2["mics"][0]["angle"] == "Camera 1")
 
@@ -99,7 +100,7 @@ with tempfile.TemporaryDirectory() as d:
     ltc.write_wav(os.path.join(good, "02MIC2.WAV"), 0.1 * np.sin(np.arange(len(code)) / 10.0))
     out = os.path.join(d, "run")
     r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), f"FOLDER={shoot}", "LABEL=L1",
-                        f"OUT_DIR={out}", "ROLES=2=Camera 1", "LTC_CHANNEL=5", "PICTURE_CHECK=0"], capture_output=True, text=True)
+                        f"OUT_DIR={out}", "PUNCH=0", "ROLES=2=Camera 1", "LTC_CHANNEL=5", "PICTURE_CHECK=0"], capture_output=True, text=True)
     print(r.stdout[-1500:])
     check("layout: ran", r.returncode == 0, r.stderr[-800:])
     day = json.load(open(os.path.join(out, "day_L1.json")))
@@ -138,12 +139,14 @@ with tempfile.TemporaryDirectory() as d:
     sc = {i: scene(i, 960) for i in (1, 2, 3, 6)}
     for i in (1, 2, 3, 6):
         frames_clip(os.path.join(shoot, "Sess", f"CAM {i}", f"Sess CAM {i} 01.mp4"), sc[i], "10:00:00:00")
-    frames_clip(os.path.join(shoot, "4K", "A CAM", "a.mov"), sc[2][60:660], "10:00:02:02")   # TC-1 time, right
+    tone = os.path.join(d, "tone.wav")
+    ltc.write_wav(tone, 0.1 * np.sin(np.arange(30 * SR) / 10.0))
+    frames_clip(os.path.join(shoot, "4K", "A CAM", "a.mov"), sc[2][60:660], "10:00:02:02", tone)   # TC-1 time, right
     frames_clip(os.path.join(shoot, "4K", "B CAM", "b.mov"), sc[1][24:624], "10:00:00:14")   # right
     frames_clip(os.path.join(shoot, "4K", "C CAM", "c.mov"), sc[3][100:700], "10:00:08:18")  # true 10:00:03:18
     out = os.path.join(d, "run")
     r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), f"FOLDER={shoot}", "LABEL=P1",
-                        f"OUT_DIR={out}"], capture_output=True, text=True)
+                        f"OUT_DIR={out}", "PUNCH=0"], capture_output=True, text=True)
     print(r.stdout[-1500:])
     check("picture: ran", r.returncode == 0, r.stderr[-800:])
     day = json.load(open(os.path.join(out, "day_P1.json")))
@@ -189,7 +192,7 @@ with tempfile.TemporaryDirectory() as d:
         ltc.write_wav(os.path.join(dd, "01MIC1.WAV"), 0.05 * np.sin(np.arange(len(code)) / 7.0))
     out = os.path.join(d, "run")
     r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), f"FOLDER={shoot}", "LABEL=S1",
-                        f"OUT_DIR={out}", "SPEAKERS=4=Camera 1"], capture_output=True, text=True)
+                        f"OUT_DIR={out}", "PUNCH=0", "SPEAKERS=4=Camera 1"], capture_output=True, text=True)
     print(r.stdout[-1500:])
     check("sound: ran", r.returncode == 0, r.stderr[-800:])
     day = json.load(open(os.path.join(out, "day_S1.json")))
@@ -201,6 +204,43 @@ with tempfile.TemporaryDirectory() as d:
     check("sound: A1 on the slate angle", day.get("a1_angle") == "Camera 6", day.get("a1_angle"))
     slate = [p for p in day["picture_clips"] if p["angle"] == "Camera 6"][0]
     check("sound: ATEM sound moved 5 frames later", slate["start_tc"] == "10:00:00:05" and slate.get("file_tc") == "10:00:00:00", slate)
+
+with tempfile.TemporaryDirectory() as d:
+    # Jason Huggins 2026-12-15: no mixer files, Camera 1 silent, the ATEM carries the mix 5 frames early, B CAM
+    # hears the room; A CAM is 5 s out and films the same person as B CAM, so it looks like both inputs
+    shoot = os.path.join(d, "nomix")
+    n = 1920                                                      # ~80 s
+    voice = talk(11, n * float(FD) + 1)
+    lead = int(round(5 * float(FD) * SR))
+    mix, room = os.path.join(d, "mix.wav"), os.path.join(d, "room.wav")
+    ltc.write_wav(mix, np.concatenate([voice[lead:], np.zeros(lead)]))
+    ltc.write_wav(room, 0.05 * voice)
+    one = scene(21, n)
+    two = np.clip(one.astype(np.int16) + (scene(22, n).astype(np.int16) - 128) // 12, 0, 255).astype(np.uint8)
+    for i, pic in ((1, one), (2, two), (6, scene(26, n))):
+        frames_clip(os.path.join(shoot, "Sess", f"CAM {i}", f"Sess CAM {i} 01.mp4"), pic, "10:00:00:00", mix)
+    frames_clip(os.path.join(shoot, "4K", "A CAM", "a.mov"), one[:1800], "09:59:55:00")           # true 10:00:00:00
+    frames_clip(os.path.join(shoot, "4K", "B CAM", "b.mov"), two[:1800], "10:00:00:00", room)     # right
+    out = os.path.join(d, "run")
+    cmd = [sys.executable, os.path.join(CT, "prepare_folder.py"), f"FOLDER={shoot}", "LABEL=N1", f"OUT_DIR={out}", "PUNCH=0"]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    print(r.stdout[-1800:])
+    check("no mixer: ran", r.returncode == 0, r.stderr[-800:])
+    day = json.load(open(os.path.join(out, "day_N1.json")))
+    pics = {os.path.basename(p["path"]): p for p in day["picture_clips"]}
+    check("no mixer: the ATEM's mix, not silent Camera 1", [m["angle"] for m in day["mics"]] == ["Camera 6"]
+          and day["audio_source"] == "camera", day["mics"])
+    check("no mixer: its sound moved 5 frames later", pics["Sess CAM 6 01.mp4"]["start_tc"] == "10:00:00:05", pics["Sess CAM 6 01.mp4"])
+    check("two inputs alike: the clip is still placed", pics["a.mov"]["start_tc"] == "10:00:00:00", pics["a.mov"])
+    # without the ATEM: the first camera that has sound; with none at all, Prep says so
+    shutil.rmtree(os.path.join(shoot, "Sess"))
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    day = json.load(open(os.path.join(out, "day_N1.json")))
+    check("no ATEM: Camera 2, the first with sound", [m["angle"] for m in day["mics"]] == ["Camera 2"], day["mics"])
+    check("no ATEM: says Camera 1 is silent", any("Camera 1: no sound" in x for x in day["notes"]), day["notes"])
+    os.remove(os.path.join(shoot, "4K", "B CAM", "b.mov"))
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    check("all silent: stops and says so", r.returncode != 0 or "No sound" in r.stdout, r.stdout[-300:])
 
 print("all passed" if not fails else f"{fails} failed")
 sys.exit(1 if fails else 0)

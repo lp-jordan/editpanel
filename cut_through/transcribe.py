@@ -634,6 +634,10 @@ def main() -> None:
             words += extra
             report.append(f"  {m['angle']}: verbatim pass added {len(extra)} word(s) the clean pass missed")
 
+    if not words:                                            # nothing downstream can work from no words: say it here
+        raise SystemExit("No speech found in " + ", ".join(
+            f"{m['angle']} ({20 * math.log10(0.9 / m['gain']):.0f} dB at its loudest)" for m in mics)
+            + ". Check which track the mic was recorded on")
     words.sort(key=lambda w: (w["s"], w["mic"]))
     print("Aligning words to the audio…", flush=True)
     align_line = align_words(words, mics, fs, align_progress, label)

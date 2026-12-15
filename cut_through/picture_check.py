@@ -8,7 +8,8 @@ where the clip really starts, whatever its timecode says (a TC-1 not plugged in,
 
 Picture = how much the image changes frame to frame (32×18 grey thumbnails, one number per frame), so
 it doesn't care about resolution, codec or grade. A card clip is checked on a window of up to
-WINDOW_SEC; its match must beat every other ATEM input clearly.
+WINDOW_SEC. Its place is taken when no other moment comes close; which input it is, only when no other
+input does (Jason Huggins 2026-12-15: six clips 27–460 s out were left there because the inputs tied).
 
 The ATEM's clock isn't the TC-1s' (it is a second or so off): the offset is what most cards agree on.
 A card whose timecode disagrees with the others by more than a frame is placed by picture instead.
@@ -23,7 +24,9 @@ import numpy as np
 WINDOW_SEC = 120          # how much of each card clip is matched
 MIN_SEC = 8               # shorter clips aren't checked
 MIN_SCORE = 0.8           # a match must look this alike…
-MIN_MARGIN = 0.1          # …and this much more than the best other input
+MIN_MARGIN = 0.1          # …and this much more than the best other input (says which input a card is)
+PLACE_SCORE = 0.6         # where a clip sits is a separate question: two cameras on the same person move
+PLACE_MARGIN = 0.25       # alike, so inputs can tie while the moment is certain (nowhere else comes close)
 STILL = 0.05              # an input whose picture never changes (nothing plugged in)
 
 
@@ -63,7 +66,8 @@ def check(cards: List[dict], atem: List[dict], ffmpeg: str, say=print, phase=pri
     """cards / atem: probed clips {cam, path, name, in_f (frames, by their timecode), fd, frames}.
     Changes nothing; returns
       atem_offset  frames to add to ATEM timecode to get TC-1 time (None: no card matched)
-      clips        {path: {input, true_in_f (TC-1 time), score, tc_ok}} for every matched card clip
+      clips        {path: {input, input_ok, true_in_f (TC-1 time), score, tc_ok}} for every placed card clip
+                   (input_ok False: placed, but more than one input looks like it)
       unmatched    [(path, why)]
       still_inputs ATEM inputs with no picture"""
     sig = {}
@@ -86,12 +90,14 @@ def check(cards: List[dict], atem: List[dict], ffmpeg: str, say=print, phase=pri
             out["unmatched"].append((c["path"], "no picture change to match"))
             continue
         best = {}                                    # input → (score, ATEM clip, k)
+        tries = []                                   # (ATEM clip, score at every place)
         for a in atem:
             if a["cam"] == 6 or a["cam"] in still or a["fd"] != c["fd"]:
                 continue
             r = ncc(sig[a["path"]], m)
             if not len(r):
                 continue
+            tries.append((a, r))
             k = int(np.argmax(r))
             if a["cam"] not in best or r[k] > best[a["cam"]][0]:
                 best[a["cam"]] = (float(r[k]), a, k)
@@ -101,21 +107,29 @@ def check(cards: List[dict], atem: List[dict], ffmpeg: str, say=print, phase=pri
         ranked = sorted(best.items(), key=lambda kv: -kv[1][0])
         inp, (score, a, k) = ranked[0]
         second = ranked[1][1][0] if len(ranked) > 1 else 0.0
-        if score < MIN_SCORE or score - second < MIN_MARGIN:
-            out["unmatched"].append((c["path"], f"no clear match (best input {inp}: {score:.2f}, next {second:.2f})"))
+        near = int(round(1 / float(c["fd"])))         # the same moment on another input isn't "elsewhere"
+        elsewhere = 0.0
+        for b, r in tries:
+            at = a["in_f"] + k - b["in_f"]
+            lo, hi = max(0, at - near), max(0, at + near + 1)
+            elsewhere = max([elsewhere, *(float(x.max()) for x in (r[:lo], r[hi:]) if len(x))])
+        input_ok = score >= MIN_SCORE and score - second >= MIN_MARGIN
+        if not input_ok and (score < PLACE_SCORE or score - elsewhere < PLACE_MARGIN):
+            out["unmatched"].append((c["path"], f"no clear match (best input {inp}: {score:.2f}, next input {second:.2f}, "
+                                                f"next moment {elsewhere:.2f})"))
             continue
         atem_in = a["in_f"] + k - first             # where the card's first frame is, in ATEM time
-        found.append((c, inp, atem_in, score))
+        found.append((c, inp, atem_in, score, input_ok))
     if found:
-        diffs = np.array([c["in_f"] - atem_in for c, _, atem_in, _ in found], dtype=float)
+        diffs = np.array([c["in_f"] - atem_in for c, _, atem_in, *_ in found], dtype=float)
         rounded = np.round(diffs)
         votes = {v: int(np.sum(np.abs(rounded - v) <= 1)) for v in set(rounded.tolist())}
         top = max(votes.items(), key=lambda kv: (kv[1], -abs(kv[0])))[0]
         off = float(np.median(diffs[np.abs(rounded - top) <= 1]))
         out["atem_offset"] = int(round(off))
-        for (c, inp, atem_in, score), d in zip(found, diffs):
+        for (c, inp, atem_in, score, input_ok), d in zip(found, diffs):
             ok = abs(d - off) <= 1
-            out["clips"][c["path"]] = {"input": inp, "score": round(score, 3), "tc_ok": bool(ok),
+            out["clips"][c["path"]] = {"input": inp, "input_ok": bool(input_ok), "score": round(score, 3), "tc_ok": bool(ok),
                                        "true_in_f": int(c["in_f"] if ok else round(atem_in + off)),
                                        "off_by_frames": int(round(d - off))}
     out["inputs"] = inputs

@@ -1736,6 +1736,8 @@ function createCutThrough(opts) {
         return;
       }
       child = proc;
+      // the background run gives way to Resolve and EditPanel (its ffmpeg children inherit this on Windows)
+      if (background) { try { os.setPriority(proc.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch (_) { /* already gone */ } }
       let spawnError = null;
       const feed = (stream) => {
         let buf = '';

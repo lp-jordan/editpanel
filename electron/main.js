@@ -351,8 +351,7 @@ function handleWorkerLine(state, line) {
       // log events tagged with the step's trace id.
       if (cutThrough) cutThrough.onWorkerLog(normalized.envelope.trace_id, eventMessage);
       BrowserWindow.getAllWindows().forEach(w => {
-        w.webContents.send('worker-event', logEvent);
-        w.webContents.send('helper-message', eventMessage);
+        w.webContents.send('worker-event', logEvent);       // the Console prints it as "[worker] line"
       });
       return;
     }

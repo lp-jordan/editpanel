@@ -74,3 +74,41 @@ def lag(ffmpeg: str, atem: dict, mic_paths: List[str], res: dict, shift: int, fd
             best, bj = c, j
     found = bj / SR - SEARCH                            # the mixer's sound sits this much later in the ATEM clip
     return {"lag_frames": -found / float(fd), "score": score}
+
+
+def _decode(ffmpeg: str, path: str, start: float, seconds: float) -> np.ndarray:
+    raw = subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-ss", f"{max(0.0, start):.6f}", "-i", path,
+                          "-map", "0:a:0", "-t", f"{seconds:.3f}", "-ac", "1", "-ar", str(SR), "-f", "s16le", "-"],
+                         capture_output=True, timeout=600).stdout
+    return np.frombuffer(raw[: len(raw) // 2 * 2], "<i2").astype(np.float64) / 32768
+
+
+def level(ffmpeg: str, clips: List[dict], most: int = 4) -> float:
+    """The loudest of a few 15 s samples (dBFS, RMS) across some of these clips' first audio track, the one
+    Transcribe reads. A camera with nothing plugged in reads around -88; a room, -45 or more."""
+    best = -120.0
+    longest = sorted(clips, key=lambda c: -c["frames"])[:most]
+    for c in longest:
+        dur = c["frames"] * float(c["fd"])
+        for part in (0.25, 0.5, 0.75):
+            x = _decode(ffmpeg, c["path"], max(0.0, dur * part - 7.5), 15)
+            if len(x):
+                best = max(best, 20 * float(np.log10(np.sqrt(np.mean(x ** 2)) + 1e-6)))
+    return best
+
+
+def clip_lag(ffmpeg: str, atem: dict, card: dict, fd: Fraction, window_sec: float = 120.0) -> Optional[dict]:
+    """The ATEM clip's sound against a placed camera clip's own sound (no mixer to measure by).
+    → {lag_frames (move the ATEM clip by this), score} or None (they overlap under a minute)."""
+    f = float(fd)
+    o0, o1 = max(atem["in_f"], card["in_f"]) * f, min(atem["in_f"] + atem["frames"], card["in_f"] + card["frames"]) * f
+    if o1 - o0 < 60:
+        return None
+    t0, w = o0 + 5, min(window_sec, o1 - o0 - 12)
+    x = _decode(ffmpeg, card["path"], t0 - card["in_f"] * f, w)
+    y = _decode(ffmpeg, atem["path"], t0 - atem["in_f"] * f - SEARCH, w + 2 * SEARCH)
+    r = ncc(_env(y), _env(x))
+    if not len(r):
+        return None
+    k = int(np.argmax(r))
+    return {"lag_frames": -(k * HOP / SR - SEARCH) / f, "score": float(r[k])}

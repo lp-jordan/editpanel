@@ -46,8 +46,8 @@ Settings (globals, or key=value on the command line):
            timecode is placed by picture (its file_tc + start_tc go in the day file; the morning Build
            sets the clip's Start TC), the ATEM's clips move onto the TC-1s' clock, and an ATEM input no
            card covers becomes that camera. 0 = off.
-No ROLES (or no AUDIO folder): the day's audio is Camera 1's own sound, as prepare_multicam.py does
-for a multicam without mic WAVs.
+No mixer mics: the day's audio is the first of these that has sound (pick_sound): the ATEM's recording on
+the slate angle (the mix everyone was on), Camera 1, then the other cameras. A silent camera is never used.
 
 Run with the transcription pack's Python (ltc.py needs numpy):
     python prepare_folder.py FOLDER="D:\\Shoots\\Session" LABEL=Session OUT_DIR="…" ROLES="1=Camera 2"
@@ -57,6 +57,7 @@ import importlib.util
 import json
 import os
 import re
+import statistics
 import subprocess
 import sys
 from fractions import Fraction
@@ -333,7 +334,7 @@ def place_by_picture(cards: List[dict], atem: List[dict], ffmpeg: str, folder: s
         votes: Dict[str, Dict[int, int]] = {}
         for c in cards:
             m = r["clips"].get(c["path"])
-            if m:
+            if m and m["input_ok"]:
                 votes.setdefault(os.path.dirname(c["path"]), {}).setdefault(m["input"], 0)
                 votes[os.path.dirname(c["path"])][m["input"]] += 1
         want = {d: max(v.items(), key=lambda kv: kv[1])[0] for d, v in votes.items()}
@@ -394,6 +395,54 @@ def place_by_picture(cards: List[dict], atem: List[dict], ffmpeg: str, folder: s
         notes.append(f"Camera {n} comes from the ATEM's recording (no card for input {n})")
     res["atem_used"] = use
     return res
+
+
+SILENT_DB = -65           # a camera with nothing plugged in reads about -88 dBFS; a quiet room about -45
+ATEM_LEAD = 5             # frames the ATEM's sound runs ahead of its picture (measured on both December shoots)
+
+
+def pick_sound(clips: List[dict], ffmpeg: str, fd: Fraction, notes: List[str], cards: bool) -> dict:
+    """No mixer mics: which clips' own sound the day uses → {angle cam, paths, levels}. Moves the ATEM's slate
+    clips, in place, so their sound is in step with the cameras' picture."""
+    import sound_check
+    groups: Dict[tuple, List[dict]] = {}
+    for c in clips:
+        if c["audio"]:
+            groups.setdefault((c["cam"], bool(c["atem"])), []).append(c)
+    # cards: the ATEM's mix first. The ATEM alone: every input carries the same mix, so Camera 1 as ever
+    order = sorted(groups, key=lambda g: (not (cards and g == (6, True)), g[0] == 6, g[0]))
+    levels, got = {}, None
+    for g in order:
+        phase(f"Listening for sound on Camera {g[0]}")
+        db = levels[f"Camera {g[0]}"] = round(sound_check.level(ffmpeg, groups[g]), 1)
+        if db >= SILENT_DB:
+            got = g
+            break
+    silent = [a for a, db in levels.items() if db < SILENT_DB]
+    if got is None:
+        raise RuntimeError("No sound: no mixer mics, and " + (", ".join(f"{a} is silent ({levels[a]:.0f} dB)" for a in silent)
+                                                              or "no camera clip has an audio track"))
+    if silent:
+        notes.append(f"{', '.join(silent)}: no sound recorded (silent)")
+    if cards and got == (6, True):
+        lags = []
+        for a in groups[got]:
+            for c in clips:
+                if c["atem"] or not c["audio"] or len(lags) >= 4:
+                    continue
+                phase(f"Lining the ATEM's sound up with {c['name']}")
+                r = sound_check.clip_lag(ffmpeg, a, c, fd)
+                if r and r["score"] >= 0.6:
+                    lags.append(r["lag_frames"])
+        move = int(round(statistics.median(lags))) if lags else ATEM_LEAD
+        for a in groups[got]:
+            a["in_f"] += move
+            a["tc_fixed"] = a["tc_fixed"] or bool(move)
+        notes.append(f"No mixer files: the audio is the ATEM's mix (Camera 6), moved {move:+d} frame(s) "
+                     + ("to line up with the cameras' sound" if lags else "(its usual lead: no camera sound to check by)"))
+    else:
+        notes.append(f"No mixer files: the audio is Camera {got[0]}'s own sound")
+    return {"paths": {c["path"] for c in groups[got]}, "levels": levels}
 
 
 def build_day(st: Dict[str, str]) -> dict:
@@ -553,9 +602,10 @@ def build_day(st: Dict[str, str]) -> dict:
             move = int(round(best["lag_frames"]))
             a1_angle = f"Camera {atem_audio['cam']}"
             if atem_audio["cam"] == 6:                   # the slate: its picture can sit a few frames off, its sound can't
-                atem_audio["in_f"] += move
-                if move:
-                    atem_audio["tc_fixed"] = True
+                for c in clips:                          # every take of the slate, not only the one measured
+                    if c["atem"] and c["cam"] == 6:
+                        c["in_f"] += move
+                        c["tc_fixed"] = c["tc_fixed"] or bool(move)
                 notes.append(f"A1 (stereo mix): the ATEM's sound on {a1_angle}, moved {move:+d} frame(s) to line up with the mixer")
             else:
                 notes.append(f"A1 (stereo mix): the ATEM's sound on {a1_angle}, {move:+d} frame(s) off the mixer "
@@ -563,6 +613,7 @@ def build_day(st: Dict[str, str]) -> dict:
         else:
             notes.append("The ATEM's sound didn't match the mixer: A1 not set from the ATEM — check the stereo track")
 
+    sound = None if any(r[3] for r in readings) else pick_sound(clips, ffmpeg, fd, notes, bool(cards))
     origin = min(c["in_f"] for c in clips)
 
     def sec(frames) -> float:
@@ -664,11 +715,15 @@ def build_day(st: Dict[str, str]) -> dict:
     day["audio_source"], day["wav_mics"] = "wav", len(mics)
     cams_all = day.pop("camera_audio")
     if not mics:
-        want = "Camera 1" if "Camera 1" in day["camera_audio_angles"] else (day["camera_audio_angles"] or [None])[0]
-        picked = [c for c in cams_all if c["angle"] == want]
-        if not picked:
-            raise RuntimeError("No audio: no mixer mics and no camera clip with sound")
-        day["mics"], day["audio_source"] = picked, "camera"
+        if sound is None:                                # the mixer's takes gave nothing usable after all
+            sound = pick_sound([{**c} for c in clips], ffmpeg, fd, notes, False)
+        picked = [c for c in cams_all if c["path"] in sound["paths"]]
+        day["mics"], day["audio_source"], day["sound_levels"] = picked, "camera", sound["levels"]
+        heard = _c.merge_spans([(m["from_sec"], m["to_sec"]) for m in picked], 0)
+        missing = sum(r["to_sec"] - r["from_sec"] - sum(max(0, min(b, r["to_sec"]) - max(a, r["from_sec"])) for a, b in heard)
+                      for r in day["recordings"])
+        if missing > 60:
+            notes.append(f"{missing / 60:.1f} min of the cameras have no sound under them")
     return day
 
 

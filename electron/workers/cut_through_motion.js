@@ -17,6 +17,7 @@
  *   seconds, report } }.
  */
 
+const os = require('os');
 const { spawn } = require('child_process');
 const { median } = require('./cut_through_util');   // never called on an empty list here
 
@@ -101,6 +102,7 @@ function readProfiles(ffmpeg, file, startSec, durSec, sampleFps = SAMPLE_FPS, { 
       '-filter_complex', `[0:v]fps=${sampleFps},format=gray,split[a][b];[a]scale=${PROFILE_W}:1:flags=area[r];[b]scale=1:${PROFILE_H}:flags=area,transpose=1[c];[r][c]hstack=inputs=2[o]`,
       '-map', '[o]', '-f', 'rawvideo', '-pix_fmt', 'gray', '-'];
     const p = spawn(ffmpeg, args, { windowsHide: true });
+    try { os.setPriority(p.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch (_) { /* never started */ }
     onProc(p);
     const chunks = [];
     let err = '';

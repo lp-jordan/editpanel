@@ -23,6 +23,9 @@ const ROUTE_LABELS = {
   '/graphics': 'Graphics'
 };
 
+// keeps its own state: opening the Console or a toast shouldn't redraw it
+const CutThroughPageMemo = React.memo(CutThroughPage);
+
 // Settings → Mark range: turn a keydown into an Electron accelerator ("Ctrl+Alt+M").
 // Needs at least one modifier unless it's a function key, so plain typing keys aren't stolen system-wide.
 function keyEventToAccelerator(e) {
@@ -164,7 +167,6 @@ function App() {
   const [projectLinks, setProjectLinks] = React.useState([]);
   const [projectLinkOpen, setProjectLinkOpen] = React.useState(false);
   const [timeline, setTimeline] = React.useState('');
-  const [log, setLog] = React.useState([]);
   const [connected, setConnected] = React.useState(false);
   const [consoleOpen, setConsoleOpen] = React.useState(false);
   const [workerAvailability, setWorkerAvailability] = React.useState({ resolve: true, media: true });
@@ -248,7 +250,7 @@ function App() {
   const reconnectTimerRef = React.useRef(null);
 
   const appendLog = React.useCallback((msg) => {
-    setLog((prev) => [...prev, `[${new Date().toLocaleTimeString()}] ${msg}`].slice(-250));
+    consoleLog.push(msg);
   }, []);
 
   // A newly inserted camera card opens Card ingest (first poll at launch
@@ -1323,7 +1325,7 @@ function App() {
       <div className="app-inner">
         <HoverNav route="/edit" onNavigate={navigateTo} />
         <main className="app-content">
-          <CutThroughPage connected={connected} />
+          <CutThroughPageMemo connected={connected} />
         </main>
       </div>
     );
@@ -1748,7 +1750,7 @@ function App() {
           onLog={appendLog}
         />
       )}
-      <SlideoutConsole log={log} open={consoleOpen} onToggle={setConsoleOpen} />
+      <SlideoutConsole open={consoleOpen} />
       <FeedbackOverlay open={feedbackOpen} onClose={() => setFeedbackOpen(false)} />
     </div>
   );

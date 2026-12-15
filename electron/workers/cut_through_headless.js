@@ -305,7 +305,11 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
     const day = mtime(f.day);
     if (phase === 'wait') return Boolean(day) || Boolean(it.done && it.done.wait);
     // a day file from before the punch-in angle (1.2.244) is made again: its plans cut to the wrong close-up
-    if (phase === 'prep') return Boolean(day) && !it.force && (readDay(f.day) || {}).punch !== undefined;
+    // so is one that took a camera's sound without checking it had any (before 1.2.253)
+    if (phase === 'prep') {
+      const d = readDay(f.day) || {};
+      return Boolean(day) && !it.force && d.punch !== undefined && !(d.audio_source === 'camera' && d.sound_levels === undefined);
+    }
     const words = mtime(f.words);
     if (phase === 'transcribe') return Boolean(day && words && words >= day);
     const vids = mtime(f.videos);
