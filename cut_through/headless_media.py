@@ -26,6 +26,7 @@ import importlib.util
 import json
 import os
 import re
+import xml.etree.ElementTree as ET
 from fractions import Fraction
 from typing import Any, List
 
@@ -101,9 +102,12 @@ def compare(xml: str, mc_name: str, day: dict) -> List[str]:
     if sorted(angles) != sorted(want):
         out.append(f"angles {angles} vs the plans' {want}")
     length = Fraction(0)
-    for ang in re.findall(r"<mc-angle [^>]*>(.*?)</mc-angle>", m.group(2), re.S):
-        for o, d in re.findall(r'<[a-z-]+ [^>]*?offset="([^"]+)"[^>]*?duration="([^"]+)"', ang):
-            length = max(length, secs(o) + secs(d))
+    # only the angle's own clips: an MXF comes wrapped (<clip><video offset=…>), and the offset inside the
+    # wrapper is the file's timecode, not a place in the multicam (Apollo, 2026-12-15: read as 9.7 hours)
+    for ang in ET.fromstring(f"<mc>{m.group(2)}</mc>").iter("mc-angle"):
+        for el in ang:
+            if "offset" in el.attrib:
+                length = max(length, secs(el.get("offset")) + secs(el.get("duration", "0s")))
     if abs(float(length) - day["length_sec"]) > float(fd) * 1.5:
         out.append(f"length {float(length):.2f}s vs the plans' {day['length_sec']:.2f}s")
     return out
