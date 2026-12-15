@@ -15,6 +15,21 @@ for (const [rel, bytes] of [['CAM 1/A001.MXF', 10], ['CAM 2/B001.MP4', 10], ['CA
 }
 
 (async () => {
+  // ── every script the engine sends to Resolve is one the worker will run (Apollo's Build, 2026-12-14) ──
+  {
+    const root = path.join(__dirname, '..');
+    const engine = fs.readFileSync(path.join(root, 'electron/workers/cut_through.js'), 'utf8');
+    const worker = fs.readFileSync(path.join(root, 'helper/commands/cut_through.py'), 'utf8');
+    const allowed = new Set((/ALLOWED_STEPS = \{([^}]*)\}/.exec(worker)[1].match(/[\w]+\.py/g)) || []);
+    const sent = new Set([...engine.matchAll(/(?:runStep|workerStep)\('\w+', '(\w+\.py)'|script: '(\w+\.py)'/g)].map((m) => m[1] || m[2]));
+    assert.ok(sent.size >= 7, [...sent].join());
+    for (const n of sent) {
+      assert.ok(allowed.has(n), `${n} is not in the worker's ALLOWED_STEPS`);
+      assert.ok(fs.existsSync(path.join(root, 'cut_through', n)), `${n} is missing`);
+    }
+    console.log(`✓ worker runs all ${sent.size} scripts the engine sends it`);
+  }
+
   // ── the folder scan ──
   const sc = scanFolder(shoot);
   assert.deepStrictEqual(sc.cameras, { 1: 1, 2: 1, 6: 1 });

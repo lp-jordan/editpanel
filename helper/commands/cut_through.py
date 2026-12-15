@@ -55,7 +55,8 @@ from typing import Any, Dict, List, Tuple
 
 from . import ct_common
 
-ALLOWED_STEPS = {"prepare_multicam.py", "build_rough_cut.py", "prepare_audio.py", "build_narration.py", "round2_rebuild.py"}
+ALLOWED_STEPS = {"prepare_multicam.py", "build_rough_cut.py", "prepare_audio.py", "build_narration.py", "round2_rebuild.py",
+                 "headless_media.py", "delete_original_mc.py"}
 _run_lock = threading.Lock()
 
 
