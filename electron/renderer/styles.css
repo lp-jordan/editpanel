@@ -5493,6 +5493,7 @@ button.status-bar-chip-btn:disabled {
 .cts-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .cts-head .section-title { margin: 0; }
 .cts-grow { flex: 1; min-width: 0; }
+.cts-pick { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .cts-empty { padding: 32px 0; text-align: center; }
 .cts-list { display: flex; flex-direction: column; gap: 10px; }
 .cts-card { display: flex; flex-direction: column; gap: 12px; padding: 16px 18px; border-radius: var(--radius-md); background: var(--surface);

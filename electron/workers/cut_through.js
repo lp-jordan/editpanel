@@ -584,6 +584,7 @@ function createCutThrough(opts) {
 
   /** The multicam these settings belong to (angle maps differ between a day's multicams, e.g. MC_2's shifted angles). */
   function mcKey() {
+    if (s.day && s.day.only) return `${s.mc}#${s.label}`;             // a Redo reads the same folder, but is its own multicam
     return s.mc || (s.day && s.day.multicam) || '';
   }
 
@@ -592,7 +593,9 @@ function createCutThrough(opts) {
     const angles = (s.day && s.day.angles) || [];
     const p = (getPrefs() || {}).cutThrough || {};
     const mine = (s.project && mcKey() && ((p.angleRolesByMc || {})[s.project] || {})[mcKey()]) || null;
-    const saved = mine || (s.project && (p.angleRoles || {})[s.project]) || p.lastAngleRoles || {};
+    // a Redo whose cameras are numbered differently (a conversation the first run took for a solo) starts from the usual setup
+    const first = s.day && s.day.only && s.project && ((p.angleRolesByMc || {})[s.project] || {})[s.mc];
+    const saved = mine || (s.day && s.day.only && !s.day.same_layout ? {} : first || (s.project && (p.angleRoles || {})[s.project]) || p.lastAngleRoles || {});
     const base = defaultAngleRoles(angles);
     const out = {};
     for (const a of angles) out[a] = ANGLE_ROLES.includes(saved[a]) ? saved[a] : base[a];
@@ -729,7 +732,7 @@ function createCutThrough(opts) {
   /** "Never cut from X to Y" rules for this project's multicam (Jordan 2026-11-10). */
   function angleRules() {
     const p = (getPrefs() || {}).cutThrough || {};
-    const saved = (s.project && s.mc && ((p.angleRules || {})[s.project] || {})[s.mc]) || [];
+    const saved = (s.project && s.mc && ((p.angleRules || {})[s.project] || {})[mcKey()]) || [];
     return angleRulesLib.clean(saved, (s.day && s.day.angles) || []);
   }
 
@@ -749,7 +752,7 @@ function createCutThrough(opts) {
     if (errors.length) throw new Error(errors[0]);
     const p = (getPrefs() || {}).cutThrough || {};
     const all = { ...(p.angleRules || {}) };
-    all[s.project] = { ...(all[s.project] || {}), [s.mc]: list };
+    all[s.project] = { ...(all[s.project] || {}), [mcKey()]: list };
     setPrefs({ cutThrough: { ...p, angleRules: all } });
     emit();
     return snapshot();
@@ -1322,12 +1325,13 @@ function createCutThrough(opts) {
       }
       // what each camera is, and the cut rules, are kept per project: the plans were made with these
       const next = { ...p, labelProjects: { ...(p.labelProjects || {}), [it.label]: to } };
-      const roles = ((p.angleRolesByMc || {})[project] || {})[it.folder] || (p.angleRoles || {})[project] || p.lastAngleRoles;
-      const carry = (key, v) => {
-        if (v !== undefined) next[key] = { ...(p[key] || {}), [to]: { ...((p[key] || {})[to] || {}), [it.folder]: v } };
+      const key = it.redo ? `${it.folder}#${it.label}` : it.folder;
+      const roles = ((p.angleRolesByMc || {})[project] || {})[key] || (it.redo ? undefined : (p.angleRoles || {})[project] || p.lastAngleRoles);
+      const carry = (name, v) => {
+        if (v !== undefined) next[name] = { ...(p[name] || {}), [to]: { ...((p[name] || {})[to] || {}), [key]: v } };
       };
       carry('angleRolesByMc', roles);
-      for (const key of ['sliderShowsByMc', 'slateAnglesByMc', 'angleRules']) carry(key, ((p[key] || {})[project] || {})[it.folder]);
+      for (const name of ['sliderShowsByMc', 'slateAnglesByMc', 'angleRules']) carry(name, ((p[name] || {})[project] || {})[key]);
       setPrefs({ cutThrough: next });
     });
     forgetDisk();
@@ -1389,10 +1393,11 @@ function createCutThrough(opts) {
       const f = files();
       const before = stampOf(f.day);
       const { pipelineDir, wxPython } = settings();
+      const redoFile = path.join(runDir(), `redo_${s.label}.json`);   // some videos of an earlier run
       const roles = Object.entries(hs.roles || {}).map(([ch, a]) => `${ch}=${a}`).join(';');
       const args = [path.join(pipelineDir, 'prepare_folder.py'), `FOLDER=${s.mc}`, `LABEL=${s.label}`, `OUT_DIR=${runDir()}`,
         `MC=${s.label}`, `ROLES=${roles}`, `LTC_CHANNEL=${hs.ltcChannel || 7}`, `AUDIO_SHIFT_FRAMES=${hs.shiftFrames || 0}`,
-        `PROJECT=${s.project || ''}`, ...(ffmpegPath ? [`FFMPEG=${ffmpegPath}`] : [])];
+        `PROJECT=${s.project || ''}`, ...(fs.existsSync(redoFile) ? [`REDO=${redoFile}`] : []), ...(ffmpegPath ? [`FFMPEG=${ffmpegPath}`] : [])];
       st.progress = { phase: 'Reading the shoot folder', phaseAt: Date.now(), bar: null };
       const res = await runChild('prep', wxPython, args, {
         onLine: (line) => {
@@ -1539,7 +1544,7 @@ function createCutThrough(opts) {
             }
           } catch (_) { /* no Check */ }
           headless.markBuilt(it.label, { ok, error, took: Date.now() - t0, videos: videosToBuild().length, check,
-            names: videosToBuild().map((v) => ({ code: v.code || null, name: v.name })) }, it.project);
+            names: videosToBuild().map((v) => ({ id: v.id, code: v.code || null, name: v.name })) }, it.project);
           projectHeld = false;
           applyPendingProject();
           buildAll.results.push({ label: it.label, ok, error });
@@ -2260,6 +2265,8 @@ function createCutThrough(opts) {
     const f = files();
     const words = readJson(f.words);
     if (!words) throw new Error('Run Transcribe first');
+    const only = (s.day.only && s.day.only.length) ? s.day.only : null;   // a Redo: exactly these, as the first run had them
+    if (only) noSlate = true;
     if (batchLive()) throw new Error('A batch is still running for these videos — cancel it or wait');
     const ended = s.videos && s.videos.batch;
     if (ended && ended.id && ended.status === 'ended' && !ended.collected) throw new Error('The last batch has ended: Collect it first');
@@ -2311,11 +2318,11 @@ function createCutThrough(opts) {
     }
     const used = offset.used;
     // the visual slate read: Join / Split use the one the last Find used (not the file again)
-    const reads = again ? (again.slateCodes || null) : ((slateReads() || {}).reads || null);
+    const reads = only ? null : again ? (again.slateCodes || null) : ((slateReads() || {}).reads || null);
     const joins = (s.videos && Array.isArray(s.videos.joins)) ? s.videos.joins : [];
     const marks = newMarks || ((s.videos && Array.isArray(s.videos.marks)) ? s.videos.marks : []);
     // marker spans: undefined = keep the saved ones, null = back to slate / recordings
-    const spans = newSpans === null ? [] : (newSpans || (s.videos && Array.isArray(s.videos.markerSpans) ? s.videos.markerSpans : []));
+    const spans = only || (newSpans === null ? [] : (newSpans || (s.videos && Array.isArray(s.videos.markerSpans) ? s.videos.markerSpans : [])));
     const found = videosLib.findVideos({ day: s.day, words, notes, offsetSec: used, label: s.label, firstCode: first, reads, joins, marks, spans });
     const before = (s.videos && s.videos.videos) || [];
     const old = new Map(before.map((v) => [v.id, v]));
@@ -3264,6 +3271,7 @@ function createCutThrough(opts) {
     headlessRemove: (a) => { headless.remove(a); return snapshot(); },
     headlessFinish: (a) => { headless.finish(a); return snapshot(); },
     headlessMove: async (a) => { await moveShoot(a); return snapshot(); },
+    headlessRedo: (a) => { const made = headless.redo(a); return { ...snapshot(), made }; },
     headlessRun: ({ label, restart } = {}) => { headless.run({ label, restart }); return snapshot(); },
     headlessStop: () => { headless.stop(); return snapshot(); },
     headlessApprove: (a) => { headless.approve(a); return snapshot(); },

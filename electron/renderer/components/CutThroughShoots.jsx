@@ -620,7 +620,8 @@ function ctsStageDetail(it, k, buildAll) {
 
 const CTS_STATE_WORD = { done: 'Done', run: 'Working', need: 'Needs you', fail: 'Stopped', wait: 'Not yet' };
 
-function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack, onRun, onStartOver, onStop, onApprove, onBuild, onStepByStep, onLoadVideos, onFinish, onRemove }) {
+function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack, onRun, onStartOver, onStop, onApprove, onBuild, onStepByStep, onLoadVideos, onRedo, onFinish, onRemove }) {
+  const [redo, setRedo] = React.useState(null);              // the videos picked to redo, by name (null = not picking)
   const running = Boolean(headless && headless.running);
   const cur = headless && headless.current;
   // the run still has this one (a planned / stopped shoot is free while others run)
@@ -636,6 +637,20 @@ function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack
   const videos = loaded ? (ct.videos.videos || []) : [];
   const [pill, tone] = ctsPill(it, cur, buildAll, pct, ctsSubStage(headless, ct.bg && ct.bg.steps));
   const notes = r.notes || [];
+  const redoButtons = redo ? (
+    <>
+      <button type="button" className="btn small ghost" onClick={() => setRedo(null)}>Cancel</button>
+      <button type="button" className="btn small" disabled={!redo.length || (busy && !running)}
+        onClick={() => { onRedo(redo); setRedo(null); }}>Redo{redo.length ? ` ${redo.length}` : ''}</button>
+    </>
+  ) : <button type="button" className="btn small ghost" onClick={() => setRedo([])}>Redo videos</button>;
+  const redoName = (v, cls = '') => (redo ? (
+    <label className={`cts-vname cts-pick${cls}`}>
+      <input type="checkbox" checked={redo.includes(v.name)}
+        onChange={(e) => setRedo(e.target.checked ? [...redo, v.name] : redo.filter((n) => n !== v.name))} />{v.name}
+    </label>
+  ) : <span className={`cts-vname${cls}`}>{v.name}</span>);
+
   return (
     <div className="cts-page">
       <div className="cts-head">
@@ -706,10 +721,11 @@ function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack
           <div className="cts-review-head">
             <h3 className="cts-h cts-grow">Built {ctWhen(it.built.at)}{it.built.took ? ` · ${ctDuration(it.built.took)}` : ''}</h3>
             <span className="cts-legend"><i className="is-red" /> must fix <i className="is-yellow" /> check <i className="is-purple" /> repeat</span>
+            {redoButtons}
           </div>
           {((it.built.check && it.built.check.videos) || (it.built.names || []).map((v) => ({ name: v.name }))).map((v) => (
             <div key={v.name} className="cts-vrow cts-vrow--review">
-              <span className="cts-vname">{v.name}</span>
+              {redoName(v)}
               <span className="cts-marks">
                 {v.red ? <b className="is-red">{v.red}</b> : null}
                 {v.yellow ? <b className="is-yellow">{v.yellow}</b> : null}
@@ -728,12 +744,13 @@ function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack
             <h3 className="cts-h cts-grow">Videos</h3>
             {!loaded && <button type="button" className="btn small ghost" disabled={busy || held || !here}
               title={elsewhere} onClick={onLoadVideos}>Show</button>}
+            {loaded && isReady && redoButtons}
           </div>
           {loaded && (
             <div className="cts-vlist">
               {videos.map((v) => (
                 <div key={v.id} className={`cts-vrow${v.include ? '' : ' is-out'}`}>
-                  <span className={`cts-vname${v.code ? ' cts-vcode' : ''}`}>{v.name}</span>
+                  {redoName(v, v.code ? ' cts-vcode' : '')}
                   <span className="dim">{v.kind === 'convo' ? 'Conversation' : v.kind === 'narration' ? 'Narration' : 'Solo'}{v.delivery && v.delivery !== 'convo' ? ` · ${(CT_DELIVERY.find(([k]) => k === v.delivery) || [, v.delivery])[1]}` : ''}</span>
                   <span className="dim">{v.minutes != null ? ctDuration(v.minutes * 60000) : ''}</span>
                   <span className={v.plan && v.plan.status === 'planned' ? 'cts-ok' : v.plan && v.plan.status === 'failed' ? 'cts-fail' : 'dim'}>

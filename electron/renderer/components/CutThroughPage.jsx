@@ -1436,7 +1436,7 @@ function CutThroughPage({ connected }) {
               setView('shoot');
             }} />
         ) : shootIt ? (
-          <CtShoot it={shootIt} ct={ct} headless={headless} buildAll={ct.buildAll || null} project={ct.project} busy={hBusy} error={errors.overnight} now={now}
+          <CtShoot key={shootIt.label} it={shootIt} ct={ct} headless={headless} buildAll={ct.buildAll || null} project={ct.project} busy={hBusy} error={errors.overnight} now={now}
             onBack={() => setView('shoots')}
             onRun={() => shootAct.resume(shootIt)}
             onStartOver={() => shootAct.startOver(shootIt)}
@@ -1445,6 +1445,12 @@ function CutThroughPage({ connected }) {
             onBuild={() => shootAct.build(shootIt)}
             onLoadVideos={() => selectShoot(shootIt)}
             onStepByStep={() => shootAct.stepByStep(shootIt)}
+            onRedo={async (videos) => {
+              const res = await call('overnight', () => api.headlessRedo({ label: shootIt.label, project: shootIt.project, videos }));
+              if (!res || res.ok === false) return;
+              setShootLabel(res.data.made);
+              if (!headless.running) await call('overnight', () => api.headlessRun(res.data.made));
+            }}
             onFinish={async () => { await shootAct.finish(shootIt, !shootIt.finishedAt); setView('shoots'); }}
             onRemove={async () => { await shootAct.remove(shootIt); setView('shoots'); }} />
         ) : (

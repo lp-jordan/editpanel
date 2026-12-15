@@ -294,5 +294,84 @@ with tempfile.TemporaryDirectory() as d:
     check("who is who: ch 1 is Camera 3's person", day["mixer"]["takes"][0]["roles"] == {"1": "Camera 3", "2": "Camera 2"}
           and {m["mixer_channel"]: m["angle"] for m in day["mics"]} == {1: "Camera 3", 2: "Camera 2"}, (day["mixer"]["takes"], r.stdout[-900:]))
 
+with tempfile.TemporaryDirectory() as d:
+    # Redo (Jason Huggins 2026-12-15): run once with no mixer files, then video 2 again with the mixer's take in the
+    # folder. ATEM clock 10 frames ahead, A CAM 5 s out; the take runs through both recordings (solo, then two people)
+    shoot = os.path.join(d, "redo")
+    n = 1440                                                      # ~60 s a recording, the second starts at 10:02:00
+    gap = int(round(120 * 24))
+    secs = (gap + n) * float(FD) + 1
+    v = talk(51, secs)
+    t = np.arange(len(v)) / SR / float(FD)                        # frames since 10:00:00:00
+    turn = (np.arange(len(v)) // (7 * SR)) % 2
+    two_ = t >= gap
+    mics = {1: v * ~two_, 4: v * (two_ & (turn == 0)), 5: v * (two_ & (turn == 1))}
+    mics[2] = 0.1 * mics[5]                                       # the solo mic, left open in the conversation
+    lead = int(round(5 * float(FD) * SR))
+    full = np.concatenate([v[lead:], np.zeros(lead)])
+    pics = {}
+    for k, f0, tc, card in ((1, 0, "10:00:00:10", "09:59:55:00"), (2, gap, "10:02:00:10", "10:01:55:00")):
+        x = int(round(f0 * float(FD) * SR))
+        w = os.path.join(d, f"a{k}.wav")
+        ltc.write_wav(w, full[x: x + int(n * float(FD) * SR)] * 0.5)
+        for i in (1, 2, 3, 6):
+            pics[k, i] = scene(100 * k + i, n)
+            if i != 3:
+                frames_clip(os.path.join(shoot, "Sess", f"CAM {i}", f"Sess CAM {i} 0{k}.mp4"), pics[k, i], tc, w)
+        frames_clip(os.path.join(shoot, "4K", "A CAM", f"a{k}.mov"), pics[k, 1], card)
+        frames_clip(os.path.join(shoot, "4K", "B CAM", f"b{k}.mov"), pics[k, 2], tc.replace(":10", ":00") if k == 1 else "10:02:00:00")
+        frames_clip(os.path.join(shoot, "4K", "D CAM", f"d{k}.mov"), scene(100 * k + 9, n), tc.replace(":10", ":00"))
+    out, out2 = os.path.join(d, "run"), os.path.join(d, "run2")
+    subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), f"FOLDER={shoot}", "LABEL=R1", f"OUT_DIR={out}"], capture_output=True, text=True)
+    first = json.load(open(os.path.join(out, "day_R1.json")))
+    was = {os.path.basename(p["path"]): p for p in first["picture_clips"]}
+    at = [int(round(was[f"b{k}.mov"]["from_sec"] / float(FD))) for k in (1, 2)]
+    check("redo: the first run is a solo", first["audio_source"] == "camera" and first["punch"]["angle"] == "Camera 2"
+          and was["b2.mov"]["angle"] == "Camera 3", (first["angles"], first["notes"]))
+    take = os.path.join(shoot, "CQ-MT009")
+    os.makedirs(take)
+    ltc.write_wav(os.path.join(take, "07IP7.WAV"), ltc.encode(864000, gap + n, FD))
+    for ch, x in mics.items():
+        ltc.write_wav(os.path.join(take, f"0{ch}MIC{ch}.WAV"), x[: int((gap + n) * float(FD) * SR)])
+    os.makedirs(out2)
+    redo = os.path.join(out2, "redo_R2.json")
+    json.dump({"day": first, "videos": [{"from": at[1] + 240, "to": at[1] + 1200, "name": "A1 redo", "code": "A1"}]}, open(redo, "w"))
+
+    def again():
+        r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), f"FOLDER={shoot}", "LABEL=R2", f"OUT_DIR={out2}", f"REDO={redo}"],
+                           capture_output=True, text=True)
+        check("redo: ran", r.returncode == 0, r.stdout[-900:] + r.stderr[-800:])
+        day = json.load(open(os.path.join(out2, "day_R2.json")))
+        return day, {os.path.basename(p["path"]): p for p in day["picture_clips"]}, r.stdout
+
+    day, now, log = again()
+    check("redo: only the second recording's clips", set(now) == {"a2.mov", "b2.mov", "d2.mov", "Sess CAM 6 02.mp4"}, sorted(now))
+    check("redo: every clip where the first run had it", all(now[k]["start_tc"] == was[k]["start_tc"] for k in now),
+          [(k, now[k]["start_tc"], was[k]["start_tc"]) for k in now])
+    check("redo: a conversation now, no punch-in", day["punch"] is None and now["b2.mov"]["angle"] == "Camera 2", (day["punch"], day["angles"]))
+    tk = day["mixer"]["takes"]
+    check("redo: only the mics live in this video; no Camera 3, so ch 5 is on the wide",
+          tk and tk[0]["roles"] == {"4": "Camera 2", "5": "Camera 1"}, (tk, log[-900:]))
+    o = day["only"][0]
+    tc_of = lambda dd, f: dd["tc_start_sec"] + f * float(FD)
+    check("redo: the open solo mic is left out", any("only hears the others" in x for x in day["notes"]), day["notes"])
+    check("redo: the same moment as before", o["name"] == "A1 redo" and abs(tc_of(day, o["from"]) - tc_of(first, at[1] + 240)) < 1e-6
+          and o["to"] - o["from"] == 960, (o, day["tc_start_sec"]))
+    check("redo: only the video's sound", all(m["from_sec"] >= o["from"] * float(FD) - 2.01 and m["to_sec"] <= o["to"] * float(FD) + 2.01 for m in day["mics"])
+          and len(day["mics"]) == 2, day["mics"])
+    # the third camera's card turns up too, its clock 9 s out: placed by picture, on the first run's clock
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-i", os.path.join(shoot, "Sess", "CAM 6", "Sess CAM 6 02.mp4"), "-vn", "-y", os.path.join(d, "w.wav")], check=True)
+    frames_clip(os.path.join(shoot, "Sess", "CAM 3", "Sess CAM 3 02.mp4"), pics[2, 3], "10:02:00:10", os.path.join(d, "w.wav"))
+    frames_clip(os.path.join(shoot, "4K", "C CAM", "c1.mov"), pics[1, 3], "10:00:09:00")
+    frames_clip(os.path.join(shoot, "4K", "C CAM", "c2.mov"), pics[2, 3][48:1300], "10:02:11:00")
+    day, now, log = again()
+    check("redo: the late card is placed", now.get("c2.mov", {}).get("start_tc") == "10:02:02:00" and now["c2.mov"]["angle"] == "Camera 3", (now.get("c2.mov"), log[-1200:]))
+    check("redo: the other recording's late clip is left out", "c1.mov" not in now, sorted(now))
+    check("redo: the rest didn't move", all(now[k]["start_tc"] == was[k]["start_tc"] for k in now if k in was))
+    check("redo: both people have their close-up", set(day["mixer"]["takes"][0]["roles"].values()) == {"Camera 2", "Camera 3"}, day["mixer"]["takes"])
+    json.dump({"day": first, "videos": [{"from": 10 ** 6, "to": 10 ** 6 + 900, "name": "x"}]}, open(redo, "w"))
+    r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), f"FOLDER={shoot}", "LABEL=R2", f"OUT_DIR={out2}", f"REDO={redo}"], capture_output=True, text=True)
+    check("redo: no clips for it: says so", r.returncode != 0, r.stdout[-300:])
+
 print("all passed" if not fails else f"{fails} failed")
 sys.exit(1 if fails else 0)

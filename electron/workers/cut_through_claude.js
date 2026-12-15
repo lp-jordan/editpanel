@@ -546,6 +546,7 @@ function preparePlan({ label, wordsPath, dayPath, promptPath, start, end, model,
     + (sliderMoving ? SLIDER_MOVING.replace('to the close-up', "to the talker's close-up") : '');
   const roster = multi
     ? angles.map((a) => `${a} = ${a === wide ? (slider.includes(a) || shows[a] === 'everyone' ? 'the wide (everyone in shot; a moving slider — use it as the wide)' : 'the wide (everyone in shot)')
+        + (people.includes(a) ? ` — also the shot for the person speaking on the ${a} mic, who has no close-up` : '')
       : people.includes(a) ? `close-up of the person speaking on the ${a} mic` : slider.includes(a) ? convoSlider(a) : insert(a)}`)
     : angles.map((a) => `${a} = ${a === wide ? ANGLE_HABITS.wide : a === punch ? ANGLE_HABITS.closeup : insert(a)}`);
   const insertNote = !multi && angles.some((a) => slider.includes(a) || side.includes(a))

@@ -359,7 +359,7 @@ function findVideos({ day, words = null, notes = [], offsetSec = 0, label = 'vid
     const name = seen[base] > 1 ? `${base} (${seen[base]})` : base;
     return {
       id: `v${String(n).padStart(2, '0')}${span_ && safeId(span_.name) ? `_${safeId(span_.name)}` : v.code ? `_${safeId(v.code)}` : ''}`,
-      n, name, code: v.code || null, from: v.from, to: v.to, gaps: v.gaps,
+      n, name, code: v.code || (span_ && span_.code) || null, from: v.from, to: v.to, gaps: v.gaps,
       fromTc: tcLabel(day, v.from), toTc: tcLabel(day, v.to), minutes: span / 60,
       words: who.words, kind, talker, delivery: kind === 'convo' ? 'convo' : null, flags, include: true,
       ...(v.joined ? { joined: true } : {}),

@@ -22,13 +22,14 @@ SURE = 0.6            # how much better than the next best pairing (in standard 
 
 
 def check(ffmpeg: str, pieces: List[dict], pictures: Dict[str, List[dict]], roles: Dict[int, str], fd: Fraction,
-          phase=print) -> Optional[dict]:
+          phase=print, wide: Optional[str] = None) -> Optional[dict]:
     """pieces: [{start (frame of its first sample on the cameras' clock), file_from, file_to, rate, files {ch: path}}];
-    pictures: {angle: [{path, in_f, frames}]}; roles: {ch: angle} as chosen so far.
+    pictures: {angle: [{path, in_f, frames}]}; roles: {ch: angle} as chosen so far;
+    wide: everyone's camera, standing in for the one person who has no close-up (it says nothing itself).
     → {roles (the pairing the picture shows), margin, sure} or None: not enough to go on."""
     f = float(fd)
-    chans, cams = sorted(roles), sorted(set(roles.values()))
-    if len(chans) < 2 or len(cams) != len(chans):
+    chans, cams = sorted(roles), sorted(set(roles.values()) - {wide})
+    if len(chans) < 2 or not cams or len(set(roles.values())) != len(chans):
         return None
     spans = [(p, (p["file_to"] - p["file_from"]) / p["rate"]) for p in pieces]
     total = sum(s for _, s in spans)
@@ -77,7 +78,9 @@ def check(ffmpeg: str, pieces: List[dict], pictures: Dict[str, List[dict]], role
             if (w == b).sum() < MIN_TALK or ((w >= 0) & (w != b)).sum() < MIN_TALK:
                 return None
             score[a, b] = (d[w == b].mean() - d[(w >= 0) & (w != b)].mean()) / (d.std() + 1e-9)
-    ranked = sorted(((sum(score[a, b] for a, b in zip(order, range(len(chans)))), order) for order in permutations(range(len(cams)))),
+    ranked = sorted(((sum(score[a, b] for a, b in enumerate(order)), order) for order in permutations(range(len(chans)), len(cams))),
                     reverse=True)
     margin = float(ranked[0][0] - ranked[1][0])
-    return {"roles": {c: cams[a] for c, a in zip(chans, ranked[0][1])}, "margin": round(margin, 2), "sure": margin >= SURE}
+    best = {chans[b]: cams[a] for a, b in enumerate(ranked[0][1])}
+    # fewer close-ups than people = that much less to go on, so the same evidence reads as a smaller margin
+    return {"roles": {c: best.get(c, wide) for c in chans}, "margin": round(margin, 2), "sure": margin >= SURE * len(cams) / len(chans)}

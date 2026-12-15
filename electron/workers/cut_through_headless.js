@@ -303,6 +303,51 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
     return state();
   }
 
+  /** Redo: some of a planned shoot's videos again, as a small shoot of its own, with what's in the footage
+   *  folder now (late mixer files, a missing card). videos = their ids or names. The first run and its
+   *  timelines stay; the new ones are named "<video> redo". Prep reads redo_<label>.json (prepare_folder.py). */
+  function redo({ label, project, videos = [] } = {}) {
+    const it = find(label, project);
+    if (!it) throw new Error('That shoot is gone from the list');
+    if (holds(it.label, it.project)) throw new Error(`${it.label} is in the background run — wait for it, or stop the run`);
+    const dir = eng.runDirOf(it);
+    const day = dir && readDay(path.join(dir, `day_${it.label}.json`));
+    const found = dir && readDay(path.join(dir, `videos_${it.label}.json`));
+    if (!day || !found || !Array.isArray(found.videos)) throw new Error(`${it.label}'s run files aren't in ${dir || 'its run folder'}`);
+    const picked = found.videos.filter((v) => videos.includes(v.id) || videos.includes(v.name));
+    if (!picked.length) throw new Error('Pick the videos to redo');
+    // names no other redo of this shoot has (Build needs its own timeline names)
+    const taken = new Set([...found.videos.map((v) => v.name), ...q.items.filter((x) => x.folder === it.folder).flatMap((x) => (x.redo ? x.redo.names : []))]);
+    const nameOf = (v) => {
+      const base = `${v.name.replace(/ redo(?: \d+)?$/, '')} redo`;
+      let name = base;
+      for (let k = 2; taken.has(name); k += 1) name = `${base} ${k}`;
+      taken.add(name);
+      return name;
+    };
+    const list = picked.map((v) => ({ from: v.from, to: v.to, name: nameOf(v), code: v.code || null }));
+    const root = it.redo ? it.redo.of : it.label;
+    const what = picked.length > 3 ? `${picked.length}_videos` : picked.map((v) => v.name.replace(/ redo(?: \d+)?$/, '')).join('_');
+    const base = eng.sanitizeLabel(`${eng.sanitizeLabel(`${root.slice(0, 24)}_${what}`).slice(0, 38)}_redo`);   // a label holds 48
+    const dirOf = (l) => eng.runDirOf({ ...it, label: l });
+    let name = base;
+    for (let k = 2; q.items.some((x) => x.label === name) || fs.existsSync(dirOf(name)); k += 1) name = `${base}_${k}`;
+    const file = path.join(dirOf(name), `redo_${name}.json`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ of: it.label, videos: list,
+      day: { folder: day.folder, start_tc: day.start_tc, frame_sec: day.frame_sec, angles: day.angles, punch: day.punch, picture_clips: day.picture_clips, picture_check: day.picture_check } }, null, 1), 'utf8');
+    try {
+      add({ ...it, label: name, waitForIngest: false, waitForCards: false });
+    } catch (err) {
+      fs.rmSync(path.dirname(file), { recursive: true, force: true });
+      throw err;
+    }
+    const made = q.items[q.items.length - 1];
+    made.redo = { of: root, names: list.map((v) => v.name) };
+    changed();
+    return made.label;
+  }
+
   function remove({ label, project } = {}) {
     const it = find(label, project);
     if (!it) return state();
@@ -551,7 +596,9 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
       const notes = [...((it.result && it.result.notes) || [])].filter((x) => !/no slate code|^Slate (log|angle) not read/.test(x));
       const why = (err) => (err && err.message) || String(err);
       const stop = (detail) => new Error(`Slate not read (${detail}): connect LPOS, then Continue — Prep and Transcribe are kept`);
-      if (snap.slateAngle) {
+      if (snap.day && snap.day.only) {
+        snap = await eng.findVideos({ noSlate: true });                  // Redo: the videos are known, names and all
+      } else if (snap.slateAngle) {
         let visualErr = null;
         let lposErr = null;
         try {
@@ -727,7 +774,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
     return state();
   }
 
-  return { state, add, remove, finish, move, run, stop, approve, markBuilt, holds, isRunning: () => running, whenIdle: () => runPromise || Promise.resolve() };
+  return { state, add, remove, finish, move, redo, run, stop, approve, markBuilt, holds, isRunning: () => running, whenIdle: () => runPromise || Promise.resolve() };
 }
 
 module.exports = { createHeadless, scanFolder, probeTakes, wavLevels, PHASES };
