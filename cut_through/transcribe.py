@@ -17,6 +17,8 @@ EditPanel runs it with the transcription pack's Python (Cut-through page → Tra
 carries faster-whisper, WhisperX and the models). By hand, with that Python:
     <pack python> C:\\lp-app-ecosystem\\editpanel\\cut_through\\transcribe.py Convo2 dir=<run folder>
 (without dir= it reads and writes the Desktop)
+Stopped after Whisper but before the end (quit while aligning): the words wait in raw_words_<LABEL>.json and
+the next run starts at the alignment. The file is removed when a run finishes, so Transcribe again is a fresh one.
 Quick test first (first 3 minutes of each mic): add  minutes=3
 Second, verbatim pass (restarts, "uh"s, cut-off words; ~2× the GPU time): add  verbatim=1
 Already transcribed, just measure the audio (levels + loud-without-words marks, no Whisper): add  levels_only=1
@@ -492,6 +494,26 @@ def mmss(sec: float) -> str:
     return f"{int(sec // 60):02d}:{sec % 60:04.1f}"
 
 
+def save_raw(path: str, key: dict, words: list) -> None:
+    """Whisper's words, before aligning: written whole or not at all."""
+    try:
+        with open(path + ".tmp", "w", encoding="utf-8") as fh:
+            json.dump({"key": key, "words": words}, fh)
+        os.replace(path + ".tmp", path)
+    except OSError as exc:
+        print(f"Couldn't save the words before aligning ({exc}); carrying on", flush=True)
+
+
+def load_raw(path: str, key: dict) -> list:
+    """The words of a run stopped after Whisper, if they're of this same audio and settings; else []."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            raw = json.load(fh)
+        return raw["words"] if raw["key"] == json.loads(json.dumps(key)) else []
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
 def main() -> None:
     args = [a for a in sys.argv[1:] if "=" not in a]
     opts = dict(a.split("=", 1) for a in sys.argv[1:] if "=" in a)
@@ -580,65 +602,72 @@ def main() -> None:
               f"Saved levels_{label}.json, updated words_{label}.json", flush=True)
         return
 
-    cuda_dlls()
-    import ctranslate2
-    from faster_whisper import WhisperModel
-    device = "cuda" if ctranslate2.get_cuda_device_count() else "cpu"
-    print(f"Loading the model on {device}…", flush=True)
-    t0 = time.time()
-    model = WhisperModel("large-v3", device=device, compute_type="float16" if device == "cuda" else "int8")
-    report.append(f"Model on {device} loaded in {time.time() - t0:.0f}s")
-
     verbatim = opts.get("verbatim") == "1"
-
-    def whisper_pass(m: dict, prompt: str = None, tag: str = "") -> list:
-        clip = m["audio"][m["lo"]:m["hi"]]
-        clip = np.clip(clip * m["gain"], -1, 1).astype(np.float32)
-        print(f"Finding speech in {m['angle']}{tag} ({len(clip) / SR / 60:.1f} min)…", flush=True)
+    raw_path = os.path.join(RUN_DIR, f"raw_words_{label}.json")
+    raw_key = {"mics": day["mics"], "length_sec": day["length_sec"], "frame_sec": day["frame_sec"],
+               "verbatim": verbatim, "minutes": opts.get("minutes", "0")}
+    words = load_raw(raw_path, raw_key)
+    if words:
+        print(f"Already transcribed ({len(words)} words): going on from there", flush=True)
+        report.append(f"{len(words)} words kept from the run that was stopped before aligning")
+    else:
+        cuda_dlls()
+        import ctranslate2
+        from faster_whisper import WhisperModel
+        device = "cuda" if ctranslate2.get_cuda_device_count() else "cpu"
+        print(f"Loading the model on {device}…", flush=True)
         t0 = time.time()
-        segs, _ = model.transcribe(clip, language="en", beam_size=5, word_timestamps=True, vad_filter=True,
-                                   condition_on_previous_text=False, initial_prompt=prompt)
-        out = []
-        total = (m["hi"] - m["lo"]) / SR
-        for s in segs:
-            pct = min(100, int(100 * s.end / total)) if total else 100
-            bar = "#" * (pct // 4) + "-" * (25 - pct // 4)
-            print(f"\r  {m['angle']}{tag} [{bar}] {pct:3d}%  {s.end / 60:.1f}/{total / 60:.1f} min  "
-                  f"{time.time() - t0:.0f}s", end="", flush=True)
-            for w in s.words or []:
-                a, b = w.start + m["lo"] / SR, w.end + m["lo"] / SR
-                # levels after each mic's own gain, so a quieter-recorded mic isn't always the loser
-                mine = level_db(m["audio"], a, b) + 20 * math.log10(m["gain"])
-                other = max([level_db(o["audio"], a, b) + 20 * math.log10(o["gain"])
-                             for o in mics if o is not m] or [-120.0])
-                out.append({"mic": m["angle"], "w": w.word.strip(), "s": round(a / fs, 1), "e": round(b / fs, 1),
-                            "p": round(w.probability, 2), "db": round(mine, 1), "other_db": round(other, 1),
-                            "own": mine > other, "clear": mine >= other + OWN_MARGIN_DB})
-        print(flush=True)
-        took = time.time() - t0
-        report.append(f"  {m['angle']}{tag}: {len(out)} words, {total / 60:.1f} min in {took:.0f}s = "
-                      f"{total / max(took, 1e-6):.1f}x real time (raised {20 * math.log10(m['gain']):.0f} dB)")
-        return out
+        model = WhisperModel("large-v3", device=device, compute_type="float16" if device == "cuda" else "int8")
+        report.append(f"Model on {device} loaded in {time.time() - t0:.0f}s")
 
-    words = []
-    for m in mics:
-        base = whisper_pass(m)
-        words += base
-        if verbatim:
-            extra = []
-            for w in whisper_pass(m, VERBATIM_PROMPT, " (verbatim)"):
-                # a word the clean pass didn't write: no clean word overlaps more than 40% of it
-                if not any(min(w["e"], b["e"]) - max(w["s"], b["s"]) > 0.4 * min(w["e"] - w["s"], b["e"] - b["s"] or 1)
-                           for b in base if b["e"] > w["s"] - 30 and b["s"] < w["e"] + 30):
-                    extra.append({**w, "v": True})
-            words += extra
-            report.append(f"  {m['angle']}: verbatim pass added {len(extra)} word(s) the clean pass missed")
+        def whisper_pass(m: dict, prompt: str = None, tag: str = "") -> list:
+            clip = m["audio"][m["lo"]:m["hi"]]
+            clip = np.clip(clip * m["gain"], -1, 1).astype(np.float32)
+            print(f"Finding speech in {m['angle']}{tag} ({len(clip) / SR / 60:.1f} min)…", flush=True)
+            t0 = time.time()
+            segs, _ = model.transcribe(clip, language="en", beam_size=5, word_timestamps=True, vad_filter=True,
+                                       condition_on_previous_text=False, initial_prompt=prompt)
+            out = []
+            total = (m["hi"] - m["lo"]) / SR
+            for s in segs:
+                pct = min(100, int(100 * s.end / total)) if total else 100
+                bar = "#" * (pct // 4) + "-" * (25 - pct // 4)
+                print(f"\r  {m['angle']}{tag} [{bar}] {pct:3d}%  {s.end / 60:.1f}/{total / 60:.1f} min  "
+                      f"{time.time() - t0:.0f}s", end="", flush=True)
+                for w in s.words or []:
+                    a, b = w.start + m["lo"] / SR, w.end + m["lo"] / SR
+                    # levels after each mic's own gain, so a quieter-recorded mic isn't always the loser
+                    mine = level_db(m["audio"], a, b) + 20 * math.log10(m["gain"])
+                    other = max([level_db(o["audio"], a, b) + 20 * math.log10(o["gain"])
+                                 for o in mics if o is not m] or [-120.0])
+                    out.append({"mic": m["angle"], "w": w.word.strip(), "s": round(a / fs, 1), "e": round(b / fs, 1),
+                                "p": round(w.probability, 2), "db": round(mine, 1), "other_db": round(other, 1),
+                                "own": mine > other, "clear": mine >= other + OWN_MARGIN_DB})
+            print(flush=True)
+            took = time.time() - t0
+            report.append(f"  {m['angle']}{tag}: {len(out)} words, {total / 60:.1f} min in {took:.0f}s = "
+                          f"{total / max(took, 1e-6):.1f}x real time (raised {20 * math.log10(m['gain']):.0f} dB)")
+            return out
+
+        for m in mics:
+            base = whisper_pass(m)
+            words += base
+            if verbatim:
+                extra = []
+                for w in whisper_pass(m, VERBATIM_PROMPT, " (verbatim)"):
+                    # a word the clean pass didn't write: no clean word overlaps more than 40% of it
+                    if not any(min(w["e"], b["e"]) - max(w["s"], b["s"]) > 0.4 * min(w["e"] - w["s"], b["e"] - b["s"] or 1)
+                               for b in base if b["e"] > w["s"] - 30 and b["s"] < w["e"] + 30):
+                        extra.append({**w, "v": True})
+                words += extra
+                report.append(f"  {m['angle']}: verbatim pass added {len(extra)} word(s) the clean pass missed")
 
     if not words:                                            # nothing downstream can work from no words: say it here
         raise SystemExit("No speech found in " + ", ".join(
             f"{m['angle']} ({20 * math.log10(0.9 / m['gain']):.0f} dB at its loudest)" for m in mics)
             + ". Check which track the mic was recorded on")
     words.sort(key=lambda w: (w["s"], w["mic"]))
+    save_raw(raw_path, raw_key, words)
     print("Aligning words to the audio…", flush=True)
     align_line = align_words(words, mics, fs, align_progress, label)
     report.append(align_line)
@@ -654,6 +683,9 @@ def main() -> None:
                "angles": day["angles"], "mics": [m["angle"] for m in mics], "words": words, "unheard": unheard,
                "aligned": align_line.startswith("Aligned")},
               open(os.path.join(RUN_DIR, f"words_{label}.json"), "w", encoding="utf-8"))
+    for p in (raw_path, raw_path + ".tmp"):
+        if os.path.exists(p):
+            os.remove(p)
     if align_line.startswith("Aligned"):
         write_align_note(label, align_line)
     elif os.path.exists(os.path.join(RUN_DIR, f"align_{label}.txt")):

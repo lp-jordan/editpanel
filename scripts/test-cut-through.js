@@ -17,7 +17,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawn, execFileSync } = require('child_process');
+const { spawn, spawnSync, execFileSync } = require('child_process');
 const ct = require('../electron/workers/cut_through');
 
 const REPO = path.join(__dirname, '..');
@@ -605,6 +605,30 @@ class WhisperModel:
   const vw = JSON.parse(fs.readFileSync(path.join(DESKTOP, 'words_Cam1.json'), 'utf8')).words;
   assert.deepStrictEqual(vw.map((w) => `${w.w}${w.v ? '*' : ''}`), ['w10', 'uh*', 'w65', 'uh*'], vout);
   assert.ok(/Camera 1 \(verbatim\) \[/.test(vout) && /verbatim pass added 2 word/.test(fs.readFileSync(path.join(DESKTOP, 'transcribe_Cam1.txt'), 'utf8')));
+  // quit while aligning: the words are kept, and the next run starts there (Whisper isn't loaded again)
+  const rawFile = path.join(DESKTOP, 'raw_words_Cam1.json');
+  assert.ok(!fs.existsSync(rawFile), 'a finished run leaves no raw words');
+  const py = (lines) => spawnSync(process.env.CT_TEST_PYTHON, ['-c', ['import sys', `sys.path.insert(0, ${JSON.stringify(PIPELINE)})`,
+    'import transcribe as t, faster_whisper', `sys.argv = ["transcribe.py", "Cam1", ${JSON.stringify('dir=' + DESKTOP)}]`, ...lines, 't.main()'].join('\n')],
+  { env: { ...PY_ENV, PYTHONPATH: STUBS }, encoding: 'utf8' });
+  const quit = ['def quit_(*a, **k): raise SystemExit("quit")', 't.align_words = quit_'];
+  const noWhisper = ['def boom(*a, **k): raise RuntimeError("transcribed again")', 'faster_whisper.WhisperModel = boom'];
+  fs.rmSync(path.join(DESKTOP, 'words_Cam1.json'));
+  assert.notStrictEqual(py(quit).status, 0);
+  assert.ok(fs.existsSync(rawFile) && !fs.existsSync(path.join(DESKTOP, 'words_Cam1.json')), 'raw words kept, not passed off as finished');
+  const went = py(noWhisper);
+  assert.strictEqual(went.status, 0, went.stderr);
+  assert.ok(/Already transcribed \(2 words\)/.test(went.stdout) && !fs.existsSync(rawFile), went.stdout);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(DESKTOP, 'words_Cam1.json'), 'utf8')).words, words.words);
+  // …but not when the audio changed since, or the file is damaged
+  py(quit);
+  const rawJ = JSON.parse(fs.readFileSync(rawFile, 'utf8'));
+  fs.writeFileSync(rawFile, JSON.stringify({ ...rawJ, key: { ...rawJ.key, length_sec: 1 } }));
+  assert.ok(/transcribed again/.test(py(noWhisper).stderr));
+  fs.writeFileSync(rawFile, '{"key":');
+  assert.ok(/transcribed again/.test(py(noWhisper).stderr));
+  fs.rmSync(rawFile);
+  console.log('✓ transcribe.py: stopped while aligning, the next run goes on from the saved words');
   // quick test (minutes=0.5 → first 30 s of the multicam): stops reading CAM1_01 early, skips CAM1_02
   const q = execFileSync(process.env.CT_TEST_PYTHON, ['-c', [
     'import sys, runpy, av',
