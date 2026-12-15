@@ -1412,7 +1412,7 @@ function createCutThrough(opts) {
     if (s.busy) throw new Error(`${s.busy} is still running`);
     // labels: Build one shoot (its page's Build); that one builds again even when built before
     const ready = (headless.state().items || []).filter((it) => it.status === 'ready'
-      && (labels ? labels.includes(it.label) : !(it.built && it.built.ok)));
+      && (labels ? labels.includes(it.label) : !it.finishedAt && !(it.built && it.built.ok)));
     if (!ready.length) throw new Error('Nothing ready to build');
     const here = ready.filter((it) => it.project === s.project);
     if (!here.length) throw new Error(`Open ${ready[0].project} in Resolve to build it`);
@@ -1805,19 +1805,31 @@ function createCutThrough(opts) {
           // reading the audio (a long camera file off the NAS takes minutes): its own bar
           const phase = `Reading audio ${r.file}/${r.files} · ${r.name} · ${Math.round(r.mb)} MB`;
           if (st.progress.phase !== phase && !String(st.progress.phase || '').startsWith(`Reading audio ${r.file}/`)) st.progress.phaseAt = Date.now();
-          st.progress = { ...st.progress, phase, bar: Math.round(100 * ((r.file - 1) + r.pct / 100) / r.files) };
+          st.progress = { ...st.progress, stage: 'read', phase, overall: null, bar: Math.round(100 * ((r.file - 1) + r.pct / 100) / r.files) };
           return true;
         }
         const p = parseProgress(line);
         if (!p) {
           const t = line.trim();
+          // after the words: each its own part with its own % (the transcript's 100% isn't the step's)
+          const al = /^Aligning words to the audio(?: (\d+)%)?…$/.exec(t);
+          if (al) {
+            const on = st.progress.stage === 'align';
+            st.progress = { ...st.progress, stage: 'align', phase: 'Aligning words to the audio', phaseAt: on ? st.progress.phaseAt : Date.now(),
+              overall: null, bar: al[1] ? Number(al[1]) : on ? st.progress.bar : 0 };
+            return Boolean(al[1]);
+          }
+          if (/^Measuring loudness/.test(t)) {
+            st.progress = { ...st.progress, stage: 'measure', phase: t.replace(/…$/, ''), phaseAt: Date.now(), overall: null, bar: null };
+            return false;
+          }
           if (t.endsWith('…')) st.progress = { ...st.progress, phase: t.replace(/…$/, ''), phaseAt: Date.now(), bar: null };
           return false;
         }
         if (p.angle !== lastAngle) { micIdx += 1; lastAngle = p.angle; }
         const before = plan.slice(0, Math.max(0, micIdx)).reduce((a, m) => a + m.totalMin, 0);
         const overall = Math.min(100, Math.round(100 * (before + p.doneMin) / grand));
-        st.progress = { ...p, mic: micIdx + 1, mics: plan.length, overall, phase: null, bar: null };
+        st.progress = { ...p, mic: micIdx + 1, mics: plan.length, overall, stage: null, phase: null, bar: null };
         return true;
       }
     });
@@ -3016,6 +3028,10 @@ function createCutThrough(opts) {
         const dir = (p.runFolders || {})[name];
         return Boolean(dir && fs.existsSync(dir));
       },
+      runDirOf: (it) => {
+        const dir = (((getPrefs() || {}).cutThrough || {}).runFolders || {})[it.project];
+        return dir ? path.join(dir, folderName(it.project), it.label) : null;
+      },
       saveHeadless, sanitizeLabel
     },
     getPrefs, setPrefs, emit, onEnded: onHeadlessEnded,
@@ -3149,6 +3165,7 @@ function createCutThrough(opts) {
     queueWhenIdle: () => queue.whenIdle(),
     headlessAdd: (a) => { headless.add(a); return snapshot(); },
     headlessRemove: (a) => { headless.remove(a); return snapshot(); },
+    headlessFinish: (a) => { headless.finish(a); return snapshot(); },
     headlessRun: ({ label } = {}) => { headless.run({ label }); return snapshot(); },
     headlessStop: () => { headless.stop(); return snapshot(); },
     headlessApprove: (a) => { headless.approve(a); return snapshot(); },

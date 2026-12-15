@@ -238,19 +238,27 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
     const p = (getPrefs() || {}).cutThrough || {};
     setPrefs({ cutThrough: { ...p, headless: q } });
   }
-  function state() { return { ...q, running, current, phases: PHASES }; }
+  function state() {
+    return { ...q, items: q.items.map((it) => ({ ...it, runDir: eng.runDirOf ? eng.runDirOf(it) : null })), running, current, phases: PHASES };
+  }
   function changed() { save(); emit(); }
   /** The run still works on this shoot (planned, stopped and waiting-for-an-OK ones are the page's). */
   function holds(label, project) {
-    return running && q.items.some((it) => it.label === label && it.project === project && !DONE.includes(it.status));
+    return running && q.items.some((it) => it.label === label && it.project === project && !it.finishedAt && !DONE.includes(it.status));
   }
   const lockedBy = (it) => (eng.lockedBy ? eng.lockedBy(it) : null);
   /** One shoot reached its end in this run: planned, needs an OK, or failed. more = others are still going. */
   function shootDone(it) {
     if (!onShoot || !['ready', 'approve', 'failed'].includes(it.status)) return;
-    try { onShoot(it, q.items.some((x) => x !== it && !DONE.includes(x.status))); } catch (_) { /* never stops the run */ }
+    try { onShoot(it, q.items.some((x) => x !== it && !x.finishedAt && !DONE.includes(x.status))); } catch (_) { /* never stops the run */ }
   }
-  function guardIdle() { if (running) throw new Error('A background run is going — stop it first'); }
+  /** A shoot by name (and project: two projects can use one name). */
+  const find = (label, project) => q.items.find((it) => it.label === label && (!project || it.project === project));
+  /** Changing a shoot on the list is fine beside the run, unless the run or Build has that one. */
+  function guardFree(it) {
+    if (holds(it.label, it.project)) throw new Error(`${it.label} is in the background run — stop the run first`);
+    if (lockedBy(it)) throw new Error(`${it.label}: ${lockedBy(it)} is still running`);
+  }
 
   /** One run: a folder, its label, the Resolve project it's built into, and Prep/Plan settings. */
   function add({ folder, label, project, roles = {}, ltcChannel = 7, shiftFrames = 0, delivery = '', direction = '', waitForIngest = true,
@@ -278,9 +286,21 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
     return state();
   }
 
-  function remove({ label } = {}) {
-    guardIdle();
-    q.items = q.items.filter((it) => it.label !== label);
+  function remove({ label, project } = {}) {
+    const it = find(label, project);
+    if (!it) return state();
+    if (it.status !== 'queued') guardFree(it);      // not started yet: the run just passes it by
+    q.items = q.items.filter((x) => x !== it);
+    changed();
+    return state();
+  }
+
+  /** Done with a shoot: it leaves the working list (Run and Build all pass it by). Nothing on disk changes. */
+  function finish({ label, project, done = true } = {}) {
+    const it = find(label, project);
+    if (!it) throw new Error('That shoot is gone from the list');
+    if (done) guardFree(it);
+    it.finishedAt = done ? now() : null;
     changed();
     return state();
   }
@@ -363,7 +383,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
   let askedAt = -Infinity;
   async function collectSent({ always = false } = {}) {
     if (!always && now() - askedAt < BATCH_ASK_MS) return;
-    const open = q.items.filter((it) => it.status === 'planning');
+    const open = q.items.filter((it) => it.status === 'planning' && !it.finishedAt);
     if (!open.length) return;
     askedAt = now();
     const before = current;
@@ -405,10 +425,10 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
   /** Nothing left to run: wait for the batches still at Anthropic. */
   async function collectAll() {
     for (;;) {
-      if (stopping || !q.items.some((it) => it.status === 'planning')) return;
+      if (stopping || !q.items.some((it) => it.status === 'planning' && !it.finishedAt)) return;
       await collectSent({ always: true });
-      if (q.items.some((it) => it.status === 'queued')) return;   // a shoot added meanwhile goes first
-      if (q.items.some((it) => it.status === 'planning') && !stopping) await sleep(BATCH_WAIT_MS);
+      if (q.items.some((it) => it.status === 'queued' && !it.finishedAt)) return;   // a shoot added meanwhile goes first
+      if (q.items.some((it) => it.status === 'planning' && !it.finishedAt) && !stopping) await sleep(BATCH_WAIT_MS);
     }
   }
 
@@ -417,6 +437,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
     const it = q.items.find((x) => x.label === label);
     if (!it) return;
     it.built = { ...info, at: now() };
+    it.finishedAt = null;                           // built again: back on the working list
     changed();
   }
 
@@ -550,7 +571,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
 
   /** A planned, unbuilt shoot whose day file predates the punch-in angle (1.2.244): run it again. */
   function outdated(it) {
-    if (it.built || it.status === 'planning' || lockedBy(it)) return false;
+    if (it.built || it.finishedAt || it.status === 'planning' || lockedBy(it)) return false;
     try {
       eng.useProject(it.project);
       eng.select({ mc: it.folder, label: it.label, source: 'folder' });
@@ -564,20 +585,29 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
   /** label: Run again on one shoot — it starts over from Prep (Transcribe, Find videos and plans are
    *  kept unless what they were made from changed). */
   function run({ label } = {}) {
-    guardIdle();
+    if (running) {
+      // the list is going: this shoot joins it
+      const it = label && find(label);
+      if (!it) throw new Error('A background run is going — stop it first');
+      guardFree(it);
+      if (it.built) throw new Error(`${it.label} is built already`);
+      Object.assign(it, { status: 'queued', phase: null, error: null, finishedAt: null, force: true });
+      changed();
+      return state();
+    }
     if (!q.items.length) throw new Error('Add a shoot folder first');
     if (eng.busy()) throw new Error(`${eng.busy()} is still running`);
     // Build (or a step on the page) has one of these shoots
-    const held = q.items.find((it) => lockedBy(it) && (it.label === label || !KEPT.includes(it.status)));
+    const held = q.items.find((it) => lockedBy(it) && (it.label === label || (!KEPT.includes(it.status) && !it.finishedAt)));
     if (held) throw new Error(`${held.label}: ${lockedBy(held)} is still running`);
-    const again = new Set(q.items.filter((it) => (it.label === label ? !it.built : !KEPT.includes(it.status) || outdated(it))).map((it) => it.label));
+    const again = new Set(q.items.filter((it) => (it.label === label ? !it.built : !it.finishedAt && (!KEPT.includes(it.status) || outdated(it)))).map((it) => it.label));
     running = true;
     stopping = false;
     askedAt = -Infinity;
     q.error = null;
     q.endedAt = null;
-    q.items = q.items.map((it) => (!again.has(it.label) && KEPT.includes(it.status) ? it
-      : { ...it, status: 'queued', phase: null, error: null, ...(it.label === label && !it.built ? { force: true } : {}) }));
+    q.items = q.items.map((it) => (!again.has(it.label) && (KEPT.includes(it.status) || it.finishedAt) ? it
+      : { ...it, status: 'queued', phase: null, error: null, finishedAt: null, ...(it.label === label && !it.built ? { force: true } : {}) }));
     eng.holdProject(true);
     changed();
     runPromise = loop();
@@ -590,7 +620,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
       do {
       for (const it of q.items) {
         if (stopping) break;
-        if (['failed', 'ready', 'approve', 'planning'].includes(it.status)) continue;
+        if (!q.items.includes(it) || it.finishedAt || ['failed', 'ready', 'approve', 'planning'].includes(it.status)) continue;
         for (const phase of PHASES) {
           if (stopping) break;
           try {
@@ -613,7 +643,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
         }
       }
       await collectAll();
-      } while (!stopping && q.items.some((it) => it.status === 'queued'));
+      } while (!stopping && q.items.some((it) => it.status === 'queued' && !it.finishedAt));
     } finally {
       const wasStopped = stopping;
       running = false;
@@ -626,9 +656,10 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
       changed();
       if (!wasStopped && onEnded) {
         try {
-          onEnded({ total: q.items.length, ready: q.items.filter((it) => it.status === 'ready').length,
-            failed: q.items.filter((it) => it.status === 'failed').length,
-            approve: q.items.filter((it) => it.status === 'approve').map((it) => ({ label: it.label, estimate: (it.result || {}).estimate })) });
+          const open = q.items.filter((it) => !it.finishedAt);
+          onEnded({ total: open.length, ready: open.filter((it) => it.status === 'ready').length,
+            failed: open.filter((it) => it.status === 'failed').length,
+            approve: open.filter((it) => it.status === 'approve').map((it) => ({ label: it.label, estimate: (it.result || {}).estimate })) });
         } catch (_) { /* never stops the run */ }
       }
     }
@@ -642,7 +673,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
     return state();
   }
 
-  return { state, add, remove, run, stop, approve, markBuilt, holds, isRunning: () => running, whenIdle: () => runPromise || Promise.resolve() };
+  return { state, add, remove, finish, run, stop, approve, markBuilt, holds, isRunning: () => running, whenIdle: () => runPromise || Promise.resolve() };
 }
 
 module.exports = { createHeadless, scanFolder, probeTakes, wavLevels, PHASES };

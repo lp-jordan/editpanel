@@ -311,6 +311,44 @@ for (const [rel, bytes] of [['CAM 1/A001.MXF', 10], ['CAM 2/B001.MP4', 10], ['CA
   assert.deepStrictEqual(built, { B1: [true, null], B2: [false, 'Resolve not connected'] });
   console.log('✓ build all: built / failed kept per shoot');
 
+  // ── Done: Run passes a finished shoot by; Run again brings it back; a shoot can join a run that's going ──
+  {
+    prefs.cutThrough.headless.items = [];
+    const ran = [];
+    let gate = null;
+    const h9 = createHeadless({ eng: { ...eng, select: (a) => { ran.push(a.label); } }, getPrefs: () => prefs, setPrefs: (p) => { prefs = { ...prefs, ...p }; }, emit: () => {},
+      now: () => (clock += 1), sleep: () => (gate ? gate.promise : Promise.resolve()) });
+    const only = (l) => prefs.cutThrough.headless.items.find((x) => x.label === l);
+    h9.add({ folder: shoot, project: 'ProjA', label: 'D1', waitForIngest: false });
+    h9.add({ folder: shoot, project: 'ProjA', label: 'D2', waitForIngest: false });
+    h9.finish({ label: 'D1', project: 'ProjA' });
+    h9.run(); await h9.whenIdle();
+    assert.ok(!ran.includes('D1') && ran.includes('D2'), 'a finished shoot is not run, and a queued one does not hold the run open');
+    assert.ok(only('D1').finishedAt && only('D1').status === 'queued');
+    h9.run({ label: 'D1' }); await h9.whenIdle();
+    assert.ok(ran.includes('D1') && !only('D1').finishedAt, 'Run again brings it back');
+    // a run waiting on ingest; D1 joins it
+    let open = null;
+    gate = { promise: new Promise((r) => { open = r; }) };
+    h9.add({ folder: shoot, project: 'ProjA', label: 'D3' });
+    ran.length = 0;
+    h9.run({ label: 'D3' });
+    const p = h9.whenIdle();
+    for (let k = 0; k < 50 && only('D3').status === 'queued'; k += 1) await Promise.resolve();
+    assert.throws(() => h9.remove({ label: 'D3', project: 'ProjA' }), /in the background run/);
+    h9.add({ folder: shoot, project: 'ProjA', label: 'D4', waitForIngest: false });
+    h9.remove({ label: 'D4', project: 'ProjA' });                        // queued, not started: can go
+    h9.run({ label: 'D1' });
+    assert.strictEqual(only('D1').status, 'queued');
+    h9.remove({ label: 'D2', project: 'ProjA' });
+    assert.ok(!only('D2'));
+    const g = gate; gate = null; open(); clock += 60 * 60 * 1000; void g;
+    await p;
+    assert.ok(!ran.includes('D4'));
+    assert.ok(ran.includes('D1'), 'D1 ran in the run that was going');
+    console.log('✓ done: passed by, brought back; remove and run again beside a run');
+  }
+
   fs.rmSync(TMP, { recursive: true, force: true });
   console.log('all passed');
 })().catch((err) => { console.error(err); process.exit(1); });

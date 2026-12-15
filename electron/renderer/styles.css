@@ -5511,6 +5511,12 @@ button.status-bar-chip-btn:disabled {
 .cts-pill.is-fail { background: var(--danger-soft); color: var(--danger); }
 .cts-pill.is-done { background: var(--success-soft); color: var(--success); }
 .cts-pill.is-ready { background: var(--accent); color: var(--accent-contrast); }
+.cts-context { position: fixed; right: auto; top: auto; z-index: 60; min-width: 200px; }
+.cts-context .ct-menu-item:focus-visible { outline: none; background: var(--hover-strong); }
+.cts-menu-line { height: 1px; margin: 4px 6px; background: var(--border); }
+.cts-done { display: flex; flex-direction: column; gap: 6px; }
+.cts-done-row { flex-direction: row; align-items: center; gap: 12px; padding: 10px 18px; }
+.cts-done-row .cts-name { font-size: 0.9rem; font-weight: 600; color: var(--text-muted); }
 .cts-bars { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
 .cts-bar { display: flex; flex-direction: column; gap: 5px; font-size: 0.72rem; color: var(--text-dim); min-width: 0; }
 .cts-bar i { height: 6px; border-radius: 999px; background: var(--border); position: relative; overflow: hidden; }

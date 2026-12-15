@@ -34,11 +34,13 @@ function ctsStages(it, cur, buildAll) {
 }
 
 /** The one-word state of a shoot (the pill). */
-function ctsPill(it, cur, buildAll, pct) {
+function ctsPill(it, cur, buildAll, pct, stage) {
   if (buildAll && buildAll.current === it.label) return ['Building', 'run'];
+  if (it.finishedAt) return ['Done', 'done'];
   if (it.status === 'running' && cur && cur.label === it.label) {
     if (cur.phase === 'wait') return [it.waitForCards ? 'Ingesting' : 'Waiting for ingest', 'run'];
-    const name = { prep: 'Syncing', transcribe: 'Transcribing', videos: 'Finding videos', plan: 'Planning' }[cur.phase] || 'Working';
+    const name = (cur.phase === 'transcribe' && { read: 'Reading audio', align: 'Aligning words', measure: 'Measuring audio' }[stage])
+      || { prep: 'Syncing', transcribe: 'Transcribing', videos: 'Finding videos', plan: 'Planning' }[cur.phase] || 'Working';
     return [pct != null ? `${name} · ${Math.round(pct)}%` : name, 'run'];
   }
   if (it.status === 'planning') return ['Planning', 'run'];
@@ -161,6 +163,13 @@ function CtsNow({ it, ct, headless, buildAll, now }) {
   return ctStepProgress(live.st, now, eta);
 }
 
+/** The part of Transcribe it's in (read / align / measure), or null. */
+function ctsSubStage(headless, steps) {
+  const cur = headless && headless.current;
+  const st = cur && steps && steps[cur.phase];
+  return (st && st.status === 'running' && st.progress && st.progress.stage) || null;
+}
+
 /** Live progress of the step the background run is on (Prep, Transcribe, Plan report a bar). */
 function ctsPct(headless, steps) {
   const cur = headless && headless.current;
@@ -169,15 +178,99 @@ function ctsPct(headless, steps) {
   return p ? (p.overall ?? p.bar ?? null) : null;
 }
 
+/** The run still has this one (a planned / stopped shoot is free while others run). */
+function ctsHeld(it, headless) {
+  return Boolean(headless && headless.running) && !it.finishedAt && !['ready', 'approve', 'failed', 'stopped'].includes(it.status);
+}
+
+/** What can be done with a shoot right now: the right-click menu on the list. `act` = the page's actions. */
+function ctsActions(it, { headless, buildAll, project, busy, act }) {
+  const held = ctsHeld(it, headless);
+  const building = Boolean(buildAll && buildAll.labels && buildAll.labels.includes(it.label));
+  const free = !held && !building;
+  const built = Boolean(it.built && it.built.ok);
+  const here = it.project === project;
+  const elsewhere = here ? undefined : `Open ${it.project} in Resolve`;
+  return [
+    { label: 'Open', run: () => act.open(it) },
+    it.status === 'approve' && { label: `Approve ${ctMoney((it.result || {}).estimate)}`, run: () => act.approve(it) },
+    it.status === 'ready' && free && !built && { label: 'Build', disabled: busy || Boolean(buildAll) || !here, title: elsewhere, run: () => act.build(it) },
+    it.status === 'running' && { label: 'Stop the run', run: () => act.stop() },
+    free && !it.built && { label: 'Run again', disabled: busy && !(headless && headless.running), run: () => act.runAgain(it) },
+    free && { label: 'Step by step', disabled: busy || Boolean(buildAll) || !here, title: elsewhere, run: () => act.stepByStep(it) },
+    '-',
+    { label: 'Open footage folder', run: () => act.openFolder(it.folder) },
+    it.runDir && { label: 'Open run folder', run: () => act.openFolder(it.runDir) },
+    '-',
+    it.finishedAt ? { label: 'Move back to shoots', run: () => act.finish(it, false) }
+      : free && { label: 'Mark as done', run: () => act.finish(it, true) },
+    (free || it.status === 'queued') && { label: 'Remove from the list', run: () => act.remove(it) }
+  ].filter(Boolean).filter((x, k, l) => x !== '-' || (k < l.length - 1 && l[k + 1] !== '-'));
+}
+
+/** A menu at the pointer. Closes on a click elsewhere, Escape, scroll or resize; arrow keys move in it. */
+function CtsContextMenu({ at, items, label, onClose }) {
+  const ref = React.useRef(null);
+  const [pos, setPos] = React.useState({ left: at.x, top: at.y });
+  React.useLayoutEffect(() => {
+    const r = ref.current.getBoundingClientRect();
+    setPos({ left: Math.max(8, Math.min(at.x, window.innerWidth - r.width - 8)), top: Math.max(8, Math.min(at.y, window.innerHeight - r.height - 8)) });
+    const first = ref.current.querySelector('button:not(:disabled)');
+    if (first) first.focus({ preventScroll: true });
+  }, [at.x, at.y]);
+  React.useEffect(() => {
+    const away = (e) => { if (ref.current && !ref.current.contains(e.target)) onClose(); };
+    const key = (e) => {
+      if (e.key === 'Escape') { e.stopPropagation(); onClose(); return; }
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      e.preventDefault();
+      const list = [...ref.current.querySelectorAll('button:not(:disabled)')];
+      const k = list.indexOf(document.activeElement);
+      list[(k + (e.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length].focus();
+    };
+    document.addEventListener('mousedown', away);
+    document.addEventListener('keydown', key, true);
+    window.addEventListener('scroll', onClose, true);
+    window.addEventListener('resize', onClose);
+    return () => {
+      document.removeEventListener('mousedown', away);
+      document.removeEventListener('keydown', key, true);
+      window.removeEventListener('scroll', onClose, true);
+      window.removeEventListener('resize', onClose);
+    };
+  }, []);
+  return ReactDOM.createPortal(
+    <div ref={ref} className="ct-menu-list cts-context" role="menu" aria-label={label} style={pos}>
+      {items.map((it, k) => (it === '-' ? <div key={`-${k}`} className="cts-menu-line" role="separator" /> : (
+        <button key={it.label} type="button" role="menuitem" className="ct-menu-item" disabled={it.disabled} title={it.title}
+          onClick={() => { onClose(); it.run(); }}>{it.label}</button>
+      )))}
+    </div>, document.body);
+}
+
 // ── 2 · your shoots ─────────────────────────────────────────────────────────────────────────
 
-function CtShoots({ headless, steps, buildAll, project, busy, error, live, onNew, onOpen, onBuildAll, onRun, onStop, onStepByStep }) {
-  const items = (headless && headless.items) || [];
+function CtShoots({ headless, steps, buildAll, project, busy, error, live, act, onNew, onOpen, onBuildAll, onRun, onStop, onStepByStep }) {
+  const all = (headless && headless.items) || [];
+  const items = all.filter((it) => !it.finishedAt);
+  const finished = all.filter((it) => it.finishedAt).sort((a, b) => b.finishedAt - a.finishedAt);
+  const [showDone, setShowDone] = React.useState(false);
+  const [menu, setMenu] = React.useState(null);              // { x, y, key }
+  const keyOf = (it) => `${it.project}/${it.label}`;
+  const menuIt = menu && all.find((it) => keyOf(it) === menu.key);
   const running = Boolean(headless && headless.running);
   const cur = headless && headless.current;
   const pct = ctsPct(headless, steps);
+  const stage = ctsSubStage(headless, steps);
   const toBuild = items.filter((it) => it.status === 'ready' && !(it.built && it.built.ok) && it.project === project);
   const waiting = items.filter((it) => ['queued', 'stopped', 'failed', 'waiting'].includes(it.status));
+  const openMenu = (e, it) => {
+    e.preventDefault();
+    // from the keyboard (Menu key / Shift+F10) there's no pointer: under the card's name
+    const r = e.currentTarget.getBoundingClientRect();
+    setMenu(e.clientX || e.clientY ? { x: e.clientX, y: e.clientY, key: keyOf(it) } : { x: r.left + 18, y: r.top + 44, key: keyOf(it) });
+  };
+  const closeMenu = () => setMenu(null);
   return (
     <div className="cts-page">
       <div className="cts-head">
@@ -195,12 +288,12 @@ function CtShoots({ headless, steps, buildAll, project, busy, error, live, onNew
         <CtsIconButton icon="plus" label="New cut-through" primary onClick={onNew} />
       </div>
       {error && <div className="notice error">{error}</div>}
-      {!items.length && <div className="cts-empty dim">No shoots yet</div>}
+      {!all.length && <div className="cts-empty dim">No shoots yet</div>}
       <div className="cts-list">
         {items.map((it) => {
-          const [pill, tone] = ctsPill(it, cur, buildAll, it.status === 'running' ? pct : null);
+          const [pill, tone] = ctsPill(it, cur, buildAll, it.status === 'running' ? pct : null, stage);
           return (
-            <button key={`${it.project}/${it.label}`} type="button" className={`cts-card is-${tone}`} onClick={() => onOpen(it)}>
+            <button key={keyOf(it)} type="button" className={`cts-card is-${tone}`} onClick={() => onOpen(it)} onContextMenu={(e) => openMenu(e, it)}>
               <div className="cts-card-top">
                 <div className="cts-card-name">
                   <span className="cts-name">{it.label}</span>
@@ -216,6 +309,22 @@ function CtShoots({ headless, steps, buildAll, project, busy, error, live, onNew
           );
         })}
       </div>
+      {finished.length > 0 && (
+        <div className="cts-done">
+          <button type="button" className="cts-note-topic" aria-expanded={showDone} onClick={() => setShowDone(!showDone)}>
+            <span className={`cts-chev${showDone ? ' is-open' : ''}`}>›</span>Done<span className="dim"> · {finished.length}</span>
+          </button>
+          {showDone && finished.map((it) => (
+            <button key={keyOf(it)} type="button" className="cts-card cts-done-row" onClick={() => onOpen(it)} onContextMenu={(e) => openMenu(e, it)}>
+              <span className="cts-name">{it.label}</span>
+              <span className="cts-where cts-grow" title={it.folder}>{it.project}</span>
+              <span className="dim">{ctWhen(it.finishedAt)}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {menuIt && <CtsContextMenu key={`${menu.x},${menu.y}`} at={menu} label={menuIt.label} onClose={closeMenu}
+        items={ctsActions(menuIt, { headless, buildAll, project, busy, act })} />}
     </div>
   );
 }
@@ -489,11 +598,11 @@ function ctsStageDetail(it, k, buildAll) {
 
 const CTS_STATE_WORD = { done: 'Done', run: 'Working', need: 'Needs you', fail: 'Stopped', wait: 'Not yet' };
 
-function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack, onRun, onStop, onApprove, onBuild, onStepByStep, onLoadVideos, onRemove }) {
+function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack, onRun, onStop, onApprove, onBuild, onStepByStep, onLoadVideos, onFinish, onRemove }) {
   const running = Boolean(headless && headless.running);
   const cur = headless && headless.current;
   // the run still has this one (a planned / stopped shoot is free while others run)
-  const held = running && !['ready', 'approve', 'failed', 'stopped'].includes(it.status);
+  const held = ctsHeld(it, headless);
   const pct = it.status === 'running' ? ctsPct(headless, ct.bg && ct.bg.steps) : null;
   const stages = ctsStages(it, cur, buildAll);
   const r = it.result || {};
@@ -502,7 +611,7 @@ function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack
   const here = it.project === project;
   const loaded = ct.label === it.label && ct.source === 'folder' && ct.videos;
   const videos = loaded ? (ct.videos.videos || []) : [];
-  const [pill, tone] = ctsPill(it, cur, buildAll, pct);
+  const [pill, tone] = ctsPill(it, cur, buildAll, pct, ctsSubStage(headless, ct.bg && ct.bg.steps));
   const notes = r.notes || [];
   return (
     <div className="cts-page">
@@ -511,8 +620,8 @@ function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack
         <h2 className="section-title cts-grow" title={it.folder}>{it.label}</h2>
         <span className={`cts-pill is-${tone}`}>{pill}</span>
         {held && <CtsIconButton icon="stop" label="Stop the run" onClick={onStop} />}
-        {!running && !buildAll && (['failed', 'stopped', 'queued', 'waiting'].includes(it.status) || (['ready', 'approve'].includes(it.status) && !built)) && (
-          <CtsIconButton icon="play" label="Run again" disabled={busy} onClick={onRun} />
+        {!held && !buildAll && (['failed', 'stopped', 'queued', 'waiting'].includes(it.status) || (['ready', 'approve'].includes(it.status) && !built)) && (
+          <CtsIconButton icon="play" label="Run again" disabled={busy && !running} onClick={onRun} />
         )}
         {!held && !buildAll && (
           <CtsIconButton icon="steps" label={here ? 'Step by step' : `Step by step: open ${it.project} in Resolve first`} disabled={busy || !here} onClick={onStepByStep} />
@@ -617,7 +726,8 @@ function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack
 
       <div className="cts-foot">
         <span className="dim cts-grow cts-where" title={it.folder}>{it.project} · {it.folder}</span>
-        {!running && !buildAll && <CtsIconButton icon="trash" label="Remove from the list" onClick={onRemove} />}
+        {!held && !buildAll && <button type="button" className="btn small ghost" onClick={onFinish}>{it.finishedAt ? 'Move back to shoots' : 'Mark as done'}</button>}
+        {!held && !buildAll && <CtsIconButton icon="trash" label="Remove from the list" onClick={onRemove} />}
       </div>
     </div>
   );

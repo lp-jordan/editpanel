@@ -37,7 +37,8 @@ json.dump(d, open(os.path.join(a["OUT_DIR"], "day_%s.json" % a["LABEL"]), "w"))
   fs.writeFileSync(path.join(pipe, 'transcribe.py'), `import json, sys, os, time
 label = sys.argv[1]
 out = [x for x in sys.argv if x.startswith("dir=")][0][4:]
-print("Listening…", flush=True)
+print("Aligning words to the audio…", flush=True)
+print("Aligning words to the audio 45%…", flush=True)
 for _ in range(100):
     if os.path.exists(os.path.join(${JSON.stringify(TMP)}, "go")): break
     time.sleep(0.1)
@@ -79,6 +80,20 @@ json.dump({"label": label, "words": []}, open(os.path.join(out, "words_%s.json" 
   c.headlessRun({});
   await until(() => c.snapshot().bg && c.snapshot().bg.steps.transcribe.status === 'running', 'B transcribing');
   assert.strictEqual(c.isBusy(), false, 'the run does not hold Resolve');
+
+  // aligning shows its own % (the words' 100% is gone)
+  await until(() => (c.snapshot().bg.steps.transcribe.progress || {}).bar === 45, 'align %');
+  const al = c.snapshot().bg.steps.transcribe.progress;
+  assert.deepStrictEqual([al.stage, al.phase, al.overall], ['align', 'Aligning words to the audio', null]);
+  assert.strictEqual(c.dashboardState().pct, 45);
+  assert.strictEqual(c.snapshot().headless.items[0].runDir, path.join(runs, PROJECT, 'A'));
+  // the run's shoot can't be put away; the others can, while it runs
+  assert.throws(() => c.headlessFinish({ label: 'B', project: PROJECT }), /in the background run/);
+  assert.throws(() => c.headlessRemove({ label: 'B', project: PROJECT }), /in the background run/);
+  c.headlessFinish({ label: 'A', project: PROJECT });
+  assert.ok(c.snapshot().headless.items[0].finishedAt);
+  assert.throws(() => c.headlessBuildAll(), /Nothing ready/);
+  c.headlessFinish({ label: 'A', project: PROJECT, done: false });
 
   // B is the run's; A is the page's
   assert.throws(() => c.select({ mc: shoots.B, label: 'B', source: 'folder' }), /in the background run/);

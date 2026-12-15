@@ -698,7 +698,7 @@ function CutThroughPage({ connected }) {
   const queue = ct.queue || { items: [] };
   const headless = ct.headless || { items: [] };
   // the background run works beside this page; only the shoot it still has is locked here
-  const heldShoot = (it) => headless.running && !['ready', 'approve', 'failed', 'stopped'].includes(it.status);
+  const heldShoot = (it) => ctsHeld(it, headless);
   const queueRunning = Boolean(queue.running)
     || (ct.source === 'folder' && headless.items.some((it) => it.label === ct.label && it.project === ct.project && heldShoot(it)));
   const stepRunning = Boolean(ct.busy) || queueRunning;   // the queue switches labels itself: the page waits
@@ -1390,6 +1390,23 @@ function CutThroughPage({ connected }) {
     const shootIt = view === 'shoot' ? headless.items.find((x) => x.label === shootLabel) : null;
     const hBusy = Boolean(ct.busy) || Boolean(queue.running);
     const selectShoot = (it) => call('overnight', () => api.select({ mc: it.folder, label: it.label, source: 'folder' }));
+    const shootAct = {
+      open: (it) => {
+        setShootLabel(it.label);
+        setView('shoot');
+        // Results reads the shoot's videos from its run folder: open it when nothing else is going
+        if (!heldShoot(it) && !ct.busy && !ct.buildAll && it.project === ct.project
+          && ['ready', 'approve', 'planning'].includes(it.status) && ct.label !== it.label) selectShoot(it);
+      },
+      build: (it) => call('overnight', () => api.headlessBuildAll({ labels: [it.label] })),
+      approve: (it) => call('overnight', () => api.headlessApprove({ label: it.label })),
+      runAgain: (it) => call('overnight', () => api.headlessRun(it.label)),
+      stop: () => call('overnight', () => api.headlessStop()),
+      stepByStep: async (it) => { await selectShoot(it); setView('classic'); },
+      openFolder: (p) => call('overnight', () => api.openFile(p)),
+      finish: (it, done) => call('overnight', () => api.headlessFinish({ label: it.label, project: it.project, done })),
+      remove: (it) => call('overnight', () => api.headlessRemove(it.label, it.project))
+    };
     return (
       <div className="page-stack ct-page">
         <CtSetup ct={ct} now={now}
@@ -1418,8 +1435,9 @@ function CutThroughPage({ connected }) {
             onApprove={() => call('overnight', () => api.headlessApprove({ label: shootIt.label }))}
             onBuild={() => call('overnight', () => api.headlessBuildAll({ labels: [shootIt.label] }))}
             onLoadVideos={() => selectShoot(shootIt)}
-            onStepByStep={async () => { await selectShoot(shootIt); setView('classic'); }}
-            onRemove={async () => { await call('overnight', () => api.headlessRemove(shootIt.label)); setView('shoots'); }} />
+            onStepByStep={() => shootAct.stepByStep(shootIt)}
+            onFinish={async () => { await shootAct.finish(shootIt, !shootIt.finishedAt); setView('shoots'); }}
+            onRemove={async () => { await shootAct.remove(shootIt); setView('shoots'); }} />
         ) : (
           <CtShoots headless={headless} steps={ct.bg && ct.bg.steps} buildAll={ct.buildAll || null} project={ct.project} busy={hBusy} error={errors.overnight}
             live={(it) => {
@@ -1428,16 +1446,11 @@ function CutThroughPage({ connected }) {
               if (!l) return null;
               if (l.slate) return `Reading the slate${l.slate.phase ? ` · ${l.slate.phase}` : ''}`;
               const p = l.st && l.st.status === 'running' ? l.st.progress || {} : {};
-              return p.phase ? `${p.phase} · ${ctDuration(now - (l.st.startedAt || now))}` : null;
+              return p.phase ? `${p.phase} · ${ctDuration(now - (p.phaseAt || l.st.startedAt || now))}` : null;
             }}
             onNew={() => setView('new')}
-            onOpen={(it) => {
-              setShootLabel(it.label);
-              setView('shoot');
-              // Results reads the shoot's videos from its run folder: open it when nothing else is going
-              if (!heldShoot(it) && !ct.busy && !ct.buildAll && it.project === ct.project
-                && ['ready', 'approve', 'planning'].includes(it.status) && ct.label !== it.label) selectShoot(it);
-            }}
+            act={shootAct}
+            onOpen={shootAct.open}
             onBuildAll={() => call('overnight', () => api.headlessBuildAll())}
             onRun={() => call('overnight', () => api.headlessRun())}
             onStop={() => call('overnight', () => api.headlessStop())}
