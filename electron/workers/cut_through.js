@@ -1256,6 +1256,77 @@ function createCutThrough(opts) {
     return snapshot();
   }
 
+  /** Text files in a run folder that name it by full path (plans → review file), and the day file's project:
+   *  say the new place. File times stay: they are how a finished step is known. */
+  function repointRun(dir, oldDir, project) {
+    const ascii = (t) => t.replace(/[\u0080-￿]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);   // as Python writes it
+    const inJson = (t) => JSON.stringify(t).slice(1, -1);
+    const olds = [...new Set([inJson(oldDir), ascii(inJson(oldDir))])].map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    const named = new RegExp(`(?:${olds.join('|')})(?=["\\\\/])`, 'g');
+    for (const n of fs.readdirSync(dir).filter((x) => x.endsWith('.json'))) {
+      const file = path.join(dir, n);
+      const text = fs.readFileSync(file, 'utf8');
+      let next = text.replace(named, () => inJson(dir));
+      if (/^day_/.test(n)) next = next.replace(/("project":\s*)"(?:[^"\\]|\\.)*"/, (_, k) => k + JSON.stringify(project));
+      if (next === text) continue;
+      const { atime, mtime } = fs.statSync(file);
+      fs.writeFileSync(file, next, 'utf8');
+      fs.utimesSync(file, atime, mtime);
+    }
+  }
+
+  /**
+   * Move a background shoot to the Resolve project that's open (it was added with another one open): its run
+   * folder, and the camera roles and cut rules it was planned with. Nothing is transcribed or planned again.
+   */
+  function moveShoot({ label, project, to } = {}) {
+    if (!s.project) throw new Error('Open a Resolve project first');
+    if (to !== s.project) throw new Error(`${s.project} is open in Resolve now — try again`);   // it changed since the click
+    if (s.busy) throw new Error(`${s.busy} is still running`);
+    headless.move({ label, project, to }, (it) => {
+      const p = (getPrefs() || {}).cutThrough || {};
+      const dirOf = (proj) => path.join((p.runFolders || {})[proj], folderName(proj), it.label);
+      const old = (p.runFolders || {})[project] ? dirOf(project) : null;
+      const dir = dirOf(to);
+      // not reachable is not the same as nothing there: an empty move would start over from Prep
+      if (it.done && Object.keys(it.done).some((k) => k !== 'wait' && it.done[k]) && !(old && fs.existsSync(old))) {
+        throw new Error(`Run folder not found: ${old || project}`);
+      }
+      if (old && path.resolve(old) !== path.resolve(dir) && fs.existsSync(old)) {
+        if (fs.existsSync(dir)) {
+          if (fs.readdirSync(dir).length) throw new Error(`There's already a run in ${dir}`);
+          fs.rmdirSync(dir);
+        }
+        fs.mkdirSync(path.dirname(dir), { recursive: true });
+        let renamed = true;
+        try { fs.renameSync(old, dir); } catch (_) {
+          // another drive, or a file open somewhere: a copy, and the old one stays
+          renamed = false;
+          try { fs.cpSync(old, dir, { recursive: true, preserveTimestamps: true }); } catch (err) {
+            fs.rmSync(dir, { recursive: true, force: true });
+            throw err;
+          }
+        }
+        try { repointRun(dir, old, to); } catch (err) {
+          if (!renamed) fs.rmSync(dir, { recursive: true, force: true });
+          else { fs.renameSync(dir, old); repointRun(old, dir, project); }
+          throw err;
+        }
+      }
+      // what each camera is, and the cut rules, are kept per project: the plans were made with these
+      const next = { ...p, labelProjects: { ...(p.labelProjects || {}), [it.label]: to } };
+      const roles = ((p.angleRolesByMc || {})[project] || {})[it.folder] || (p.angleRoles || {})[project] || p.lastAngleRoles;
+      const carry = (key, v) => {
+        if (v !== undefined) next[key] = { ...(p[key] || {}), [to]: { ...((p[key] || {})[to] || {}), [it.folder]: v } };
+      };
+      carry('angleRolesByMc', roles);
+      for (const key of ['sliderShowsByMc', 'slateAnglesByMc', 'angleRules']) carry(key, ((p[key] || {})[project] || {})[it.folder]);
+      setPrefs({ cutThrough: next });
+    });
+    forgetDisk();
+    emit();
+  }
+
   // ── Resolve steps ─────────────────────────────────────────────
   async function runStep(step, script, stepSettings) {
     const st = begin(step);
@@ -3166,6 +3237,7 @@ function createCutThrough(opts) {
     headlessAdd: (a) => { headless.add(a); return snapshot(); },
     headlessRemove: (a) => { headless.remove(a); return snapshot(); },
     headlessFinish: (a) => { headless.finish(a); return snapshot(); },
+    headlessMove: (a) => { moveShoot(a); return snapshot(); },
     headlessRun: ({ label, restart } = {}) => { headless.run({ label, restart }); return snapshot(); },
     headlessStop: () => { headless.stop(); return snapshot(); },
     headlessApprove: (a) => { headless.approve(a); return snapshot(); },

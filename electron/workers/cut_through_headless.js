@@ -321,6 +321,25 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
     return state();
   }
 
+  /** A shoot set up under the wrong Resolve project goes to another (a built one has its timelines in the old).
+   *  moveFiles carries its run folder across first; if that fails the shoot stays where it was. */
+  function move({ label, project, to } = {}, moveFiles) {
+    const it = find(label, project);
+    if (!it) throw new Error('That shoot is gone from the list');
+    if (!to || it.project === to) return state();
+    guardFree(it);
+    if (it.built && it.built.ok) throw new Error(`${it.label} is already built in ${it.project}`);
+    if (it.status === 'planning') throw new Error(`${it.label}'s plans aren't back yet — move it once they are`);
+    if (!eng.hasRunFolder(to)) throw new Error(`Choose a run folder for ${to} first`);
+    if (find(label, to)) throw new Error(`${label} is already in the list for ${to}`);
+    moveFiles(it, to);
+    it.project = to;
+    delete it.built;                                // a Build that failed, in the old project
+    eng.saveHeadless(it.label, it);
+    changed();
+    return state();
+  }
+
   /** The run's files moved or gone (the run folder was archived with the shoot, 2026-12-15): say where they
    *  should be. Going on would quietly start over from Prep in a new, empty folder. */
   function needFiles(it, f) {
@@ -707,7 +726,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
     return state();
   }
 
-  return { state, add, remove, finish, run, stop, approve, markBuilt, holds, isRunning: () => running, whenIdle: () => runPromise || Promise.resolve() };
+  return { state, add, remove, finish, move, run, stop, approve, markBuilt, holds, isRunning: () => running, whenIdle: () => runPromise || Promise.resolve() };
 }
 
 module.exports = { createHeadless, scanFolder, probeTakes, wavLevels, PHASES };

@@ -188,6 +188,12 @@ function ctsCanResume(it) {
   return !it.built && ['failed', 'stopped', 'queued', 'waiting', 'planning'].includes(it.status);
 }
 
+/** Set up with another Resolve project open: it can go to the one that's open now (not once built there, or while its plans are out). */
+function ctsCanMove(it, { headless, buildAll, project }) {
+  return Boolean(project) && it.project !== project && !ctsHeld(it, headless) && it.status !== 'planning' && !(it.built && it.built.ok)
+    && !(buildAll && buildAll.labels && buildAll.labels.includes(it.label));
+}
+
 /** What can be done with a shoot right now: the right-click menu on the list. `act` = the page's actions. */
 function ctsActions(it, { headless, buildAll, project, busy, act }) {
   const held = ctsHeld(it, headless);
@@ -204,6 +210,7 @@ function ctsActions(it, { headless, buildAll, project, busy, act }) {
     free && ctsCanResume(it) && { label: 'Continue', disabled: busy && !(headless && headless.running), run: () => act.resume(it) },
     free && !it.built && { label: 'Start over', disabled: busy && !(headless && headless.running), run: () => act.startOver(it) },
     free && { label: 'Step by step', disabled: busy || Boolean(buildAll) || !here, title: elsewhere, run: () => act.stepByStep(it) },
+    ctsCanMove(it, { headless, buildAll, project }) && { label: `Move to ${project}`, disabled: busy, run: () => act.move(it) },
     '-',
     { label: 'Open footage folder', run: () => act.openFolder(it.folder) },
     it.runDir && { label: 'Open run folder', run: () => act.openFolder(it.runDir) },
@@ -610,7 +617,7 @@ function ctsStageDetail(it, k, buildAll) {
 
 const CTS_STATE_WORD = { done: 'Done', run: 'Working', need: 'Needs you', fail: 'Stopped', wait: 'Not yet' };
 
-function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack, onRun, onStartOver, onStop, onApprove, onBuild, onStepByStep, onLoadVideos, onFinish, onRemove }) {
+function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack, onRun, onStartOver, onStop, onApprove, onBuild, onStepByStep, onLoadVideos, onMove, onFinish, onRemove }) {
   const running = Boolean(headless && headless.running);
   const cur = headless && headless.current;
   // the run still has this one (a planned / stopped shoot is free while others run)
@@ -646,6 +653,14 @@ function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack
         {!held && !buildAll && !it.built && <CtMenu items={[{ label: 'Start over', disabled: busy && !running, onClick: onStartOver }]} />}
       </div>
       {error && <div className="notice error">{error}</div>}
+      {!here && project && !it.finishedAt && it.status === 'ready' && (
+        <div className="notice warning">
+          <span className="cts-grow">{built ? 'Built in' : 'Builds in'} {it.project}. {project} is open in Resolve</span>
+          {ctsCanMove(it, { headless, buildAll, project }) && (
+            <button type="button" className="btn small" disabled={busy} onClick={onMove}>Move to {project}</button>
+          )}
+        </div>
+      )}
 
       {(it.status === 'running' || (buildAll && buildAll.current === it.label)) && (
         <section className="panel cts-section"><CtsNow it={it} ct={ct} headless={headless} buildAll={buildAll} now={now} /></section>

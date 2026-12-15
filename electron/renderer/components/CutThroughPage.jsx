@@ -1405,6 +1405,16 @@ function CutThroughPage({ connected }) {
       stop: () => call('overnight', () => api.headlessStop()),
       stepByStep: async (it) => { await selectShoot(it); setView('classic'); },
       openFolder: (p) => call('overnight', () => api.openFile(p)),
+      // the project that's open needs its run folder first
+      move: async (it) => {
+        if (!runFolder) {
+          const picked = await window.dialogAPI.pickFolder();
+          if (!picked || picked.canceled) return;
+          const set = await call('overnight', () => api.setRunFolder({ folder: picked.folderPath }));
+          if (!set || set.ok === false) return;
+        }
+        await call('overnight', () => api.headlessMove({ label: it.label, project: it.project, to: ct.project }));
+      },
       finish: (it, done) => call('overnight', () => api.headlessFinish({ label: it.label, project: it.project, done })),
       remove: (it) => call('overnight', () => api.headlessRemove(it.label, it.project))
     };
@@ -1438,6 +1448,7 @@ function CutThroughPage({ connected }) {
             onBuild={() => call('overnight', () => api.headlessBuildAll({ labels: [shootIt.label] }))}
             onLoadVideos={() => selectShoot(shootIt)}
             onStepByStep={() => shootAct.stepByStep(shootIt)}
+            onMove={() => shootAct.move(shootIt)}
             onFinish={async () => { await shootAct.finish(shootIt, !shootIt.finishedAt); setView('shoots'); }}
             onRemove={async () => { await shootAct.remove(shootIt); setView('shoots'); }} />
         ) : (
