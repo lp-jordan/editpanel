@@ -1110,9 +1110,10 @@ function collectActiveJobs(engineJobs) {
   }
   if (cutThrough) {
     try {
-      const ct = cutThrough.snapshot();
-      const key = CUT_THROUGH_STEP_KEYS.find(k => ct?.steps?.[k]?.status === 'running');
-      if (key) {
+      const snap = cutThrough.snapshot();
+      for (const ct of [snap, snap.bg]) {              // the page's step / Build, and the background run's
+        const key = CUT_THROUGH_STEP_KEYS.find(k => ct?.steps?.[k]?.status === 'running');
+        if (!key) continue;
         const p = ct.steps[key].progress || {};
         const pct = p.bar ?? p.overall ?? null;
         out.push({
@@ -2810,7 +2811,7 @@ app.whenReady().then(() => {
     resourcesDir: process.resourcesPath,
     // a queued Message Batch has ended (any label, open or not): tell the editor, who may be in Resolve
     onBatchEnded: (b) => {
-      if (!Notification.isSupported()) return;
+      if (b.inRun || !Notification.isSupported()) return;   // a background shoot: onShootDone says it once it's collected
       const c = b.counts || {};
       const canceled = !c.succeeded && c.canceled > 0;
       const m = b.minutes;
@@ -2837,6 +2838,16 @@ app.whenReady().then(() => {
       const body = `${r.built} shoot(s) built${r.failed ? ` · ${r.failed} failed` : ''}${r.skipped ? ` · ${r.skipped} in other projects` : ''}`
         + (fails.length ? `\n${fails.join('\n')}` : '');
       const n = new Notification({ title: r.failed ? 'Cut-through: Build all finished with problems' : 'Cut-through: Build all finished', body });
+      n.on('click', () => { if (win) { win.show(); win.focus(); } });
+      n.show();
+    },
+    // one shoot is done while others still run (the last one is onHeadlessEnded's)
+    onShootDone: (r) => {
+      if (!r.more || !Notification.isSupported()) return;
+      const title = { ready: 'Cut-through: ready to build', approve: 'Cut-through: Plan needs your OK', failed: 'Cut-through: shoot stopped' }[r.status];
+      const body = r.status === 'approve' ? `${r.label} · about $${Number(r.estimate || 0).toFixed(2)}`
+        : r.status === 'failed' ? `${r.label}: ${r.error || 'failed'}` : r.label;
+      const n = new Notification({ title, body });
       n.on('click', () => { if (win) { win.show(); win.focus(); } });
       n.show();
     },
@@ -4820,7 +4831,7 @@ app.on('before-quit', () => {
   isQuitting = true;
   try { globalShortcut.unregisterAll(); } catch (_) {}
   if (healthTimer) { clearInterval(healthTimer); healthTimer = null; }
-  if (cutThrough) cutThrough.cancel();   // don't leave a GPU transcription running
+  if (cutThrough) cutThrough.cancelAll();   // don't leave a GPU transcription running
   if (lposHeartbeatTimer) { clearInterval(lposHeartbeatTimer); lposHeartbeatTimer = null; }
   if (projectStatusTimer) { clearInterval(projectStatusTimer); projectStatusTimer = null; }
   stopReconcileLoop();

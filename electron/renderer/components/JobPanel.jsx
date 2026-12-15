@@ -69,6 +69,7 @@ const CUT_THROUGH_STEPS = ['prep', 'transcribe', 'plan', 'build', 'check', 'comp
 function cutThroughRunOf(ct) {
   const key = CUT_THROUGH_STEPS.find((k) => ct?.steps?.[k]?.status === 'running');
   if (!key) {
+    if (ct?.bg && !ct.busy) return cutThroughRunOf(ct.bg);   // the background run's step
     // busy with something that isn't a step: "Reading the slate", "Copying runs"
     if (!ct?.busy || typeof ct.busy !== 'string') return null;
     const live = ct.slateInfo && ct.slateInfo.running;

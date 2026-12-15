@@ -242,6 +242,8 @@ function createCutThrough(opts) {
     onHeadlessEnded = null,
     onBuildAllEnded = null,        // ({ built, failed, skipped }) => void: Build all reached the end        // ({ total, ready, failed }) => void: the overnight runs reached the end
     onBatchEnded = null,           // ({ label, videos, minutes, counts, … }) => void: a queued batch has ended; also turns on the queue watch
+    onShootDone = null,            // ({ label, status, estimate, error, more }) => void: one background shoot is planned / needs an OK / stopped
+    background = null,             // the background run's own copy of this engine: { emit, watchQueue, gpus } of the page's one
     onStepFinished = null          // ({ step, status, label, multicam, project, error, videos }) => void: a step ended (LPOS /editing)
   } = opts;
   let buildAll = null;               // Build all (step 7): { total, done, current, results, skipped } while running
@@ -273,9 +275,13 @@ function createCutThrough(opts) {
   let child = null;                 // transcribe / plan child process
   let queue = null;                 // the multicam queue (cut_through_queue.js), made below
   let headless = null;              // the overnight runs (cut_through_headless.js), made below
-  let projectBeforeHeadless;        // the page's project before an overnight run borrowed it
+  let bg = null;                    // the background run's engine: its own shoot, steps and child process, so Build and the page go on beside it
   let canceled = false;
   let claudeAbort = null;           // the Claude call in flight (Plan, Ask Claude): Cancel aborts it
+  /** This shoot (or `label`) is still the background run's: its files are being written there. */
+  function inRun(label = s.label) {
+    return Boolean(!background && label && headless && headless.holds(label, s.project));
+  }
   /** A fresh abort signal for the next Claude call. */
   function claudeSignal() {
     claudeAbort = new AbortController();
@@ -457,7 +463,8 @@ function createCutThrough(opts) {
     logBatchTime([startedAt ? new Date(startedAt).toISOString() : '', new Date(endedAt).toISOString(), minutes, e.project, e.mc, e.label,
       e.videos, c.succeeded, c.errored, c.canceled, c.expired, e.model, id]);
     if (onBatchEnded) {
-      try { onBatchEnded({ id, project: e.project || null, mc: e.mc || null, label: e.label, videos: e.videos, requests: e.requests || e.videos, minutes, counts: t.counts || null }); } catch (_) { /* never stops the queue */ }
+      try { onBatchEnded({ id, project: e.project || null, mc: e.mc || null, label: e.label, videos: e.videos, requests: e.requests || e.videos, minutes, counts: t.counts || null,
+        inRun: Boolean(background) || Boolean(headless && headless.holds(e.label, e.project)) }); } catch (_) { /* never stops the queue */ }
     }
     watchQueue();
   }
@@ -483,6 +490,7 @@ function createCutThrough(opts) {
   let watchTimer = null;
   let watching = false;
   function watchQueue() {
+    if (background) { background.watchQueue(); return; }   // one watch, the page engine's
     const want = Boolean(onBatchEnded) && Object.keys(queuedBatches()).length > 0 && Boolean(claudeKey() || claudeClient);
     if (want && !watchTimer) {
       watchTimer = setInterval(() => { checkQueue().catch(() => {}); }, BATCH_WATCH_MS);
@@ -830,22 +838,25 @@ function createCutThrough(opts) {
       queue: queue ? queue.state() : null,
       headless: headless ? headless.state() : null,
       buildAll,
+      // the background run's own step, for its progress (this engine's steps are the page's / Build's)
+      bg: bg && headless && headless.isRunning() ? bg.live() : null,
       // Cancel can stop it: a child process (Transcribe, the placer, ffmpeg) or the slate read; not a Claude call or a Resolve step
       cancelable: Boolean(child) || Boolean(s.slateRead) || Boolean(claudeAbort) || s.busy === 'score' };
   }
 
   // ---- Cost + time estimate (1.2.144): learned from this folder's cost log and transcribe reports.
   // Re-read at most every 10 min (it scans the run folder tree on the NAS), and after any step ends.
+  const gpuList = () => (background ? background.gpus() : s.setup.gpus) || [];
   let ratesMemo = null;
   function learnedRates() {
     const st0 = settings();
-    const key = `${st0.filesDir}|${st0.claudeEffort}|${process.platform === 'win32' ? (s.setup.gpus || []).length : 0}`;
+    const key = `${st0.filesDir}|${st0.claudeEffort}|${process.platform === 'win32' ? gpuList().length : 0}`;
     if (ratesMemo && ratesMemo.key === key && Date.now() - ratesMemo.at < 10 * 60 * 1000) return ratesMemo;
     let rows = [];
     try { rows = estimateLib.parseCsv(fs.readFileSync(path.join(st0.filesDir, 'cut_through_costs.csv'), 'utf8')); } catch (_) { /* no runs yet */ }
     const lookup = ratesMemo && ratesMemo.dir === st0.filesDir ? ratesMemo.lookup : estimateLib.makeLookup(st0.filesDir);
     const rates = estimateLib.learnRates(rows, { costOf: (m, u) => claude.costOf(m, u), lookup, effort: st0.claudeEffort });
-    const gpu = process.platform === 'win32' && (s.setup.gpus || []).length > 0;
+    const gpu = process.platform === 'win32' && gpuList().length > 0;
     const transcribe = estimateLib.transcribeRate(estimateLib.transcribeReports(st0.filesDir), { gpu });
     ratesMemo = { key, at: Date.now(), dir: st0.filesDir, lookup, rates, transcribe };
     return ratesMemo;
@@ -878,6 +889,7 @@ function createCutThrough(opts) {
   // Log lines can arrive many per second; coalesce pushes to ~8/s.
   let emitTimer = null;
   function emit() {
+    if (background) { background.emit(); return; }
     if (emitTimer) return;
     emitTimer = setTimeout(() => {
       emitTimer = null;
@@ -948,6 +960,7 @@ function createCutThrough(opts) {
 
   /** An ended batch that wasn't read yet (something else was running, or EditPanel was closed). */
   function maybeCollect() {
+    if (background || inRun()) return;               // the background run collects its own batches
     const b = s.videos && s.videos.batch;
     if (!s.busy && b && b.id && b.status === 'ended' && !b.collected && !b.collectError) {
       setTimeout(() => { if (!s.busy) collectBatch().catch(() => {}); }, 0);
@@ -1114,6 +1127,7 @@ function createCutThrough(opts) {
     if (s.label) inspectEarlier();
     else s.steps = Object.fromEntries(STEP_KEYS.map((k) => [k, emptyStep()]));
     refreshFiles();
+    if (background || inRun()) return;               // the background run asks for its own batches
     pollBatch();
     if (batchLive() && (claudeKey() || claudeClient)) refreshBatch().catch(() => {});
     else maybeCollect();
@@ -1126,9 +1140,9 @@ function createCutThrough(opts) {
     const src = source || (mc === s.mc ? s.source : 'multicam');
     show(mc, label === undefined || label === null ? defaultLabel(mc) : label || (mc ? defaultLabel(mc) : ''), src);
     const p = (getPrefs() || {}).cutThrough || {};
-    const next = { ...p, lastMc: s.mc, lastLabel: s.label, lastProject: s.project, lastSource: s.source };
+    const next = background ? { ...p } : { ...p, lastMc: s.mc, lastLabel: s.label, lastProject: s.project, lastSource: s.source };
     if (s.project) {
-      next.byProject = { ...(p.byProject || {}), [s.project]: { mc: s.mc, label: s.label, source: s.source } };
+      if (!background) next.byProject = { ...(p.byProject || {}), [s.project]: { mc: s.mc, label: s.label, source: s.source } };
       if (s.label) next.labelProjects = { ...(p.labelProjects || {}), [s.label]: s.project };
     }
     setPrefs({ cutThrough: next });
@@ -1395,7 +1409,6 @@ function createCutThrough(opts) {
    *  are skipped next time; a failed one is tried again. */
   function startBuildAll({ labels = null } = {}) {
     if (buildAll) throw new Error('Build all is already running');
-    if (headless.isRunning()) throw new Error('A background run is going — let it finish or stop it first');
     if (s.busy) throw new Error(`${s.busy} is still running`);
     // labels: Build one shoot (its page's Build); that one builds again even when built before
     const ready = (headless.state().items || []).filter((it) => it.status === 'ready'
@@ -1403,7 +1416,7 @@ function createCutThrough(opts) {
     if (!ready.length) throw new Error('Nothing ready to build');
     const here = ready.filter((it) => it.project === s.project);
     if (!here.length) throw new Error(`Open ${ready[0].project} in Resolve to build it`);
-    buildAll = { total: here.length, done: 0, current: null, results: [], skipped: ready.length - here.length };
+    buildAll = { labels: here.map((it) => it.label), total: here.length, done: 0, current: null, results: [], skipped: ready.length - here.length };
     emit();
     (async () => {
       try {
@@ -2782,7 +2795,7 @@ function createCutThrough(opts) {
   /** Status from Anthropic; an ended batch is collected straight away when nothing else runs. */
   async function refreshBatch() {
     const b = s.videos && s.videos.batch;
-    if (!b || !b.id) return snapshot();
+    if (!b || !b.id || inRun()) return snapshot();
     const label = s.label;
     const got = await claudeApi().messages.batches.retrieve(b.id);
     if (s.label !== label || !s.videos || !s.videos.batch || s.videos.batch.id !== b.id) return snapshot();   // switched away meanwhile
@@ -2905,6 +2918,7 @@ function createCutThrough(opts) {
   // An unfinished batch is checked every minute while EditPanel runs (and once when its label opens).
   let batchTimer = null;
   function pollBatch() {
+    if (background) return;
     if (batchLive() && !batchTimer && (claudeKey() || claudeClient)) {
       batchTimer = setInterval(() => { refreshBatch().catch(() => {}); }, BATCH_POLL_MS);
       if (batchTimer.unref) batchTimer.unref();
@@ -2950,10 +2964,27 @@ function createCutThrough(opts) {
 
   // Restore the last selection so a reopened app lands on the same day.
   const last = (getPrefs() || {}).cutThrough || {};
-  if (last.lastLabel) {
+  if (last.lastLabel && !background) {
     s.project = last.lastProject || null;
     show(last.lastMc, last.lastLabel, last.lastSource);
   }
+
+  if (background) {
+    // the run's own engine: the steps, and what the page shows of the one going now (no logs)
+    return {
+      snapshot, select, runPrep, runTranscribe, readSlate, findVideos, planVideos, cancel,
+      prepareBatch, submitBatch, refreshBatch, dashboardLabel,
+      busy: () => s.busy,
+      useProject: (name) => { if (name && s.project !== name) { s.project = name; show(null, ''); } },
+      reset: () => { if (!s.busy) { s.project = null; show(null, ''); } },
+      live: () => ({ label: s.label, project: s.project, busy: s.busy, slateRead: s.slateRead || null, estimate: costEstimate(),
+        steps: Object.fromEntries(STEP_KEYS.map((k) => {
+          const { status, startedAt, finishedAt, progress, error } = s.steps[k];
+          return [k, { status, startedAt, finishedAt, progress, error }];
+        })) })
+    };
+  }
+
   queue = createQueue({
     eng: {
       snapshot, select, runPrep, runTranscribe, readSlate, findVideos, cancel,
@@ -2966,22 +2997,18 @@ function createCutThrough(opts) {
     getPrefs, setPrefs, emit, onEnded: onQueueEnded
   });
 
+  // The background run has its own copy of the engine (Jordan 2026-12-15: build planned shoots while the
+  // others run). It never touches Resolve: Prep from a folder, Transcribe, Find videos and Plan don't need it.
+  bg = createCutThrough({ ...opts, background: { emit, watchQueue, gpus: () => s.setup.gpus } });
   headless = createHeadless({
     eng: {
-      snapshot, select, runPrep, runTranscribe, readSlate, findVideos, planVideos, cancel,
-      prepareBatch, submitBatch, refreshBatch, ingestState,
-      busy: () => s.busy,
-      holdProject: (on) => { projectHeld = Boolean(on); if (!on) applyPendingProject(); },
-      // a run belongs to the Resolve project it's built into; its files go in that project's run folder
-      useProject: (name) => {
-        if (projectBeforeHeadless === undefined) projectBeforeHeadless = s.project;
-        if (name && s.project !== name) { s.project = name; show(null, ''); }
-      },
-      // back to the project Resolve has open (or the page had) when the run ends
-      restoreProject: () => {
-        if (!pendingProject && projectBeforeHeadless && projectBeforeHeadless !== s.project) pendingProject = projectBeforeHeadless;
-        projectBeforeHeadless = undefined;
-      },
+      ...bg, ingestState,
+      holdProject: () => {},                         // the page's project follows Resolve all along
+      restoreProject: () => bg.reset(),
+      // what the page's engine is working on: the run leaves that shoot alone
+      lockedBy: (it) => (buildAll && buildAll.labels.includes(it.label) ? 'Build'
+        : s.busy && s.label === it.label && s.project === it.project ? s.busy : null),
+      building: () => Boolean(buildAll) || s.busy === 'build',
       hasRunFolder: (name) => {
         const p = (getPrefs() || {}).cutThrough || {};
         const dir = (p.runFolders || {})[name];
@@ -2989,7 +3016,12 @@ function createCutThrough(opts) {
       },
       saveHeadless, sanitizeLabel
     },
-    getPrefs, setPrefs, emit, onEnded: onHeadlessEnded
+    getPrefs, setPrefs, emit, onEnded: onHeadlessEnded,
+    onShoot: (it, more) => {
+      // the page has this shoot open: read what the run wrote
+      if (s.label === it.label && s.project === it.project && !s.busy && !buildAll) { forgetDisk(); show(s.mc, s.label, s.source); }
+      if (onShootDone) onShootDone({ label: it.label, status: it.status, estimate: (it.result || {}).estimate, error: it.error, more });
+    }
   });
 
   // batches that ended while EditPanel was closed are announced shortly after it opens
@@ -2999,22 +3031,34 @@ function createCutThrough(opts) {
     if (first.unref) first.unref();
   }
 
-  /** The page's select / step buttons wait while the queue runs (it switches labels itself). */
+  /** The page's select / step buttons wait while the queue runs (it switches labels itself), and for a
+   *  shoot the background run still has. Everything else goes on beside that run. */
   function notWhileQueued(fn) {
     return (...args) => {
       if (queue && queue.isRunning()) throw new Error('The queue is running — stop it first');
-      if (headless && headless.isRunning()) throw new Error('A background run is going — stop it first');
+      if (inRun()) throw new Error(`${s.label} is in the background run — wait for it, or stop the run`);
       return fn(...args);
     };
+  }
+  function pageSelect(a) {
+    if (queue && queue.isRunning()) throw new Error('The queue is running — stop it first');
+    if (buildAll) throw new Error('Build is still running');
+    if (inRun(a && a.label ? sanitizeLabel(a.label) : '')) throw new Error(`${a.label} is in the background run — wait for it, or stop the run`);
+    return select(a);
+  }
+  /** Run folders are copied: nothing else may be writing in them. */
+  function pageRunFolder(a) {
+    if (headless.isRunning()) throw new Error('A background run is going — stop it first');
+    return notWhileQueued(setRunFolder)(a);
   }
 
   /** The few fields LPOS /editing shows (sent with the heartbeat): the label's main phases, what's
    *  running now and how far. Null until a label is picked and a step has run. */
   /** The multicam queue for /editing: how much of the whole queue is done. Null when there's no
    *  queue worth showing (empty, or finished more than 12 hours ago with nothing left to look at). */
-  /** Something is driving Resolve: a step or the queue. The /editing project read waits. */
+  /** Something is driving Resolve: a step or the queue (the background run never does). The /editing project read waits. */
   function isBusy() {
-    return Boolean(s.busy) || Boolean(queue && queue.state() && queue.state().running) || Boolean(headless && headless.isRunning());
+    return Boolean(s.busy) || Boolean(queue && queue.state() && queue.state().running);
   }
 
   /** /editing Cut ring: multicams in this Resolve project whose run got through Check
@@ -3062,7 +3106,8 @@ function createCutThrough(opts) {
 
   function dashboardState() {
     const q = dashboardQueue();
-    const one = dashboardLabel();
+    // Build (or a step) first; else the background run's shoot
+    const one = (!s.busy && headless && headless.isRunning() && bg.dashboardLabel()) || dashboardLabel();
     if (!one && !q) return null;
     return { ...(one || { label: q.current ? q.current.label : '', phase: q.current ? q.current.phase : 'prep', status: q.running ? 'running' : 'pending', pct: null, text: null, steps: {} }), queue: q };
   }
@@ -3126,9 +3171,9 @@ function createCutThrough(opts) {
       w.once('error', () => { try { resolve(require('./cut_through_headless').probeTakes(String(folder || ''))); } catch (e) { reject(e); } });
     }),
     listMulticams,
-    select: notWhileQueued(select),
+    select: pageSelect,
     onProject,
-    setRunFolder: notWhileQueued(setRunFolder),
+    setRunFolder: pageRunFolder,
     updateSettings,
     checkSetup,
     installPack,
@@ -3137,6 +3182,7 @@ function createCutThrough(opts) {
     runPrep: notWhileQueued(runPrep),
     runTranscribe: notWhileQueued(runTranscribe),
     cancel,
+    cancelAll: () => { bg.cancel(); return cancel(); },   // quitting: no child process is left behind
     runPlan: notWhileQueued(runPlan),
     useExistingPlan: notWhileQueued(useExistingPlan),
     readMarks,
@@ -3157,11 +3203,11 @@ function createCutThrough(opts) {
     planVideos: notWhileQueued(planVideos),
     prepareBatch: notWhileQueued(prepareBatch),
     prepareMarkedBatch: notWhileQueued(prepareMarkedBatch),
-    discardBatch,
+    discardBatch: notWhileQueued(discardBatch),
     submitBatch: notWhileQueued(submitBatch),
     refreshBatch,
-    cancelBatch,
-    collectBatch,
+    cancelBatch: notWhileQueued(cancelBatch),
+    collectBatch: notWhileQueued(collectBatch),
     runBuild: notWhileQueued(runBuild),
     runCheck: notWhileQueued(runCheck),
     runCompare: notWhileQueued(runCompare),

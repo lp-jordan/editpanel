@@ -141,8 +141,10 @@ function ctsLiveStep(it, ct, headless, buildAll) {
   const cur = headless && headless.current;
   if (buildAll && buildAll.current === it.label) return { key: 'build', st: ct.steps.build };
   if (!cur || cur.label !== it.label || it.status !== 'running') return null;
-  if (cur.phase === 'videos' && ct.slateRead) return { key: 'videos', slate: ct.slateRead };
-  const st = ct.steps[cur.phase];
+  const run = ct.bg;                                  // the background run's own steps (Build's are ct.steps)
+  if (!run || run.label !== it.label) return null;
+  if (cur.phase === 'videos' && run.slateRead) return { key: 'videos', slate: run.slateRead };
+  const st = run.steps[cur.phase];
   return st && st.status === 'running' ? { key: cur.phase, st } : null;
 }
 
@@ -154,7 +156,7 @@ function CtsNow({ it, ct, headless, buildAll, now }) {
     const p = live.slate;
     return <CtProgress text={p.phase ? `Reading the slate · ${p.phase}` : 'Reading the slate'} startedAt={p.startedAt} pct={p.bar != null ? p.bar : null} now={now} />;
   }
-  const est = ct.estimate;
+  const est = ct.bg && ct.bg.estimate;
   const eta = live.key === 'transcribe' && est && est.day && est.day.transcribeMin ? est.day.transcribeMin * 60000 : null;
   return ctStepProgress(live.st, now, eta);
 }
@@ -162,7 +164,7 @@ function CtsNow({ it, ct, headless, buildAll, now }) {
 /** Live progress of the step the background run is on (Prep, Transcribe, Plan report a bar). */
 function ctsPct(headless, steps) {
   const cur = headless && headless.current;
-  const st = cur && ['prep', 'transcribe', 'plan'].includes(cur.phase) ? steps[cur.phase] : null;
+  const st = cur && steps && ['prep', 'transcribe', 'plan'].includes(cur.phase) ? steps[cur.phase] : null;
   const p = st && st.status === 'running' ? (st.progress || {}) : null;
   return p ? (p.overall ?? p.bar ?? null) : null;
 }
@@ -185,9 +187,9 @@ function CtShoots({ headless, steps, buildAll, project, busy, error, live, onNew
         {buildAll && <span className="dim">Building {buildAll.current} · {buildAll.done + 1} of {buildAll.total}</span>}
         {running
           ? <CtsIconButton icon="stop" label="Stop" onClick={onStop} />
-          : waiting.length > 0 && <CtsIconButton icon="play" label="Run" disabled={busy || Boolean(buildAll)} onClick={onRun} />}
+          : waiting.length > 0 && <CtsIconButton icon="play" label="Run" onClick={onRun} />}
         <CtsIconButton icon="steps" label="Step by step" onClick={onStepByStep} />
-        {!running && !buildAll && toBuild.length > 0 && (
+        {!buildAll && toBuild.length > 0 && (
           <button type="button" className="btn ghost" disabled={busy} onClick={onBuildAll}>Build all · {toBuild.length}</button>
         )}
         <CtsIconButton icon="plus" label="New cut-through" primary onClick={onNew} />
@@ -208,7 +210,7 @@ function CtShoots({ headless, steps, buildAll, project, busy, error, live, onNew
               </div>
               <CtsBars stages={ctsStages(it, cur, buildAll)} pct={it.status === 'running' ? pct : null} />
               <span className={`cts-detail${it.status === 'failed' ? ' is-fail' : ''}`}>
-                {live && live.label === it.label && live.text ? live.text : ctsDetail(it)}
+                {(live && live(it)) || ctsDetail(it)}
               </span>
             </button>
           );
@@ -490,7 +492,9 @@ const CTS_STATE_WORD = { done: 'Done', run: 'Working', need: 'Needs you', fail: 
 function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack, onRun, onStop, onApprove, onBuild, onStepByStep, onLoadVideos, onRemove }) {
   const running = Boolean(headless && headless.running);
   const cur = headless && headless.current;
-  const pct = it.status === 'running' ? ctsPct(headless, ct.steps) : null;
+  // the run still has this one (a planned / stopped shoot is free while others run)
+  const held = running && !['ready', 'approve', 'failed', 'stopped'].includes(it.status);
+  const pct = it.status === 'running' ? ctsPct(headless, ct.bg && ct.bg.steps) : null;
   const stages = ctsStages(it, cur, buildAll);
   const r = it.result || {};
   const built = it.built && it.built.ok;
@@ -506,17 +510,17 @@ function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack
         <CtsIconButton icon="back" label="Shoots" onClick={onBack} />
         <h2 className="section-title cts-grow" title={it.folder}>{it.label}</h2>
         <span className={`cts-pill is-${tone}`}>{pill}</span>
-        {running && <CtsIconButton icon="stop" label="Stop" onClick={onStop} />}
+        {held && <CtsIconButton icon="stop" label="Stop the run" onClick={onStop} />}
         {!running && !buildAll && (['failed', 'stopped', 'queued', 'waiting'].includes(it.status) || (['ready', 'approve'].includes(it.status) && !built)) && (
           <CtsIconButton icon="play" label="Run again" disabled={busy} onClick={onRun} />
         )}
-        {!running && !buildAll && (
+        {!held && !buildAll && (
           <CtsIconButton icon="steps" label={here ? 'Step by step' : `Step by step: open ${it.project} in Resolve first`} disabled={busy || !here} onClick={onStepByStep} />
         )}
         {it.status === 'approve' && r.estimate != null && (
-          <button type="button" className="btn primary" disabled={busy} onClick={onApprove}>Approve {ctMoney(r.estimate)}</button>
+          <button type="button" className="btn primary" onClick={onApprove}>Approve {ctMoney(r.estimate)}</button>
         )}
-        {it.status === 'ready' && !running && !buildAll && (
+        {it.status === 'ready' && !buildAll && (
           <button type="button" className={`btn ${built ? 'ghost' : 'primary'}`} disabled={busy || !here} title={here ? undefined : `Open ${it.project} in Resolve`}
             onClick={onBuild}>{built ? 'Build again' : 'Build'}</button>
         )}
@@ -591,7 +595,7 @@ function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack
         <section className="panel cts-section">
           <div className="cts-review-head">
             <h3 className="cts-h cts-grow">Videos</h3>
-            {!loaded && <button type="button" className="btn small ghost" disabled={busy || running || !here}
+            {!loaded && <button type="button" className="btn small ghost" disabled={busy || held || !here}
               title={here ? undefined : `Open ${it.project} in Resolve`} onClick={onLoadVideos}>Show</button>}
           </div>
           {loaded && (

@@ -697,7 +697,10 @@ function CutThroughPage({ connected }) {
   const runFolder = ct.settings.runFolder;
   const queue = ct.queue || { items: [] };
   const headless = ct.headless || { items: [] };
-  const queueRunning = Boolean(queue.running) || Boolean(headless.running);
+  // the background run works beside this page; only the shoot it still has is locked here
+  const heldShoot = (it) => headless.running && !['ready', 'approve', 'failed', 'stopped'].includes(it.status);
+  const queueRunning = Boolean(queue.running)
+    || (ct.source === 'folder' && headless.items.some((it) => it.label === ct.label && it.project === ct.project && heldShoot(it)));
   const stepRunning = Boolean(ct.busy) || queueRunning;   // the queue switches labels itself: the page waits
   const needsFolder = Boolean(ct.project) && !runFolder;
   const busy = stepRunning || needsFolder;   // no folder yet: everything waits for it
@@ -1418,23 +1421,21 @@ function CutThroughPage({ connected }) {
             onStepByStep={async () => { await selectShoot(shootIt); setView('classic'); }}
             onRemove={async () => { await call('overnight', () => api.headlessRemove(shootIt.label)); setView('shoots'); }} />
         ) : (
-          <CtShoots headless={headless} steps={steps} buildAll={ct.buildAll || null} project={ct.project} busy={hBusy} error={errors.overnight}
-            live={(() => {
-              // the running shoot's card says what it's doing now
-              const cur = headless.current;
-              const label = ct.buildAll ? ct.buildAll.current : cur && cur.label;
-              const st = ct.buildAll ? steps.build : cur && steps[cur.phase];
-              const p = st && st.status === 'running' ? st.progress || {} : null;
-              const text = ct.slateRead && cur && cur.phase === 'videos' ? `Reading the slate${ct.slateRead.phase ? ` · ${ct.slateRead.phase}` : ''}`
-                : p && p.phase ? `${p.phase} · ${ctDuration(now - (st.startedAt || now))}` : null;
-              return label ? { label, text } : null;
-            })()}
+          <CtShoots headless={headless} steps={ct.bg && ct.bg.steps} buildAll={ct.buildAll || null} project={ct.project} busy={hBusy} error={errors.overnight}
+            live={(it) => {
+              // a running or building shoot's card says what it's doing now
+              const l = ctsLiveStep(it, ct, headless, ct.buildAll || null);
+              if (!l) return null;
+              if (l.slate) return `Reading the slate${l.slate.phase ? ` · ${l.slate.phase}` : ''}`;
+              const p = l.st && l.st.status === 'running' ? l.st.progress || {} : {};
+              return p.phase ? `${p.phase} · ${ctDuration(now - (l.st.startedAt || now))}` : null;
+            }}
             onNew={() => setView('new')}
             onOpen={(it) => {
               setShootLabel(it.label);
               setView('shoot');
               // Results reads the shoot's videos from its run folder: open it when nothing else is going
-              if (!headless.running && !ct.busy && !ct.buildAll && it.project === ct.project
+              if (!heldShoot(it) && !ct.busy && !ct.buildAll && it.project === ct.project
                 && ['ready', 'approve', 'planning'].includes(it.status) && ct.label !== it.label) selectShoot(it);
             }}
             onBuildAll={() => call('overnight', () => api.headlessBuildAll())}

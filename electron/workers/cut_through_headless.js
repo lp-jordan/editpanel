@@ -18,6 +18,12 @@ const path = require('path');
 
 const PHASES = ['wait', 'prep', 'transcribe', 'videos', 'plan'];
 const COST_LIMIT_USD = 6;           // a run's batch (one multicam) costing more waits for the editor's OK (Jordan 2026-12-14)
+const BATCH_ASK_MS = 60 * 1000;         // between steps: not more often than this
+const DONE = ['ready', 'approve', 'failed', 'stopped'];   // the run has let go of these
+const KEPT = ['ready', 'approve', 'planning'];            // Run leaves these as they are
+/** No connection / Anthropic briefly unavailable: nothing is wrong with the batch. */
+const offline = (err) => Boolean(err) && (err.status === 429 || err.status >= 500
+  || /connection error|timed? ?out|ENOTFOUND|ECONN|EAI_AGAIN|fetch failed|network/i.test(err.message || ''));
 const BATCH_WAIT_MS = 2 * 60 * 1000;  // how often a sent batch is checked
 const BATCH_LIVE = ['in_progress', 'canceling'];
 
@@ -213,7 +219,7 @@ function probeTakes(folder, { ltcChannel = 7, speakerTracks = [4, 5, 6] } = {}) 
  * eng: { snapshot, select, runPrep, runTranscribe, readSlate, findVideos, planVideos, cancel, busy(),
  *        holdProject(on), useProject(name), restoreProject(), hasRunFolder(project), saveHeadless(label, settings), sanitizeLabel }
  */
-function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = () => Date.now(),
+function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot = null, now = () => Date.now(),
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)), quietMin = QUIET_MIN }) {
   let running = false;
   let stopping = false;
@@ -234,6 +240,16 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
   }
   function state() { return { ...q, running, current, phases: PHASES }; }
   function changed() { save(); emit(); }
+  /** The run still works on this shoot (planned, stopped and waiting-for-an-OK ones are the page's). */
+  function holds(label, project) {
+    return running && q.items.some((it) => it.label === label && it.project === project && !DONE.includes(it.status));
+  }
+  const lockedBy = (it) => (eng.lockedBy ? eng.lockedBy(it) : null);
+  /** One shoot reached its end in this run: planned, needs an OK, or failed. more = others are still going. */
+  function shootDone(it) {
+    if (!onShoot || !['ready', 'approve', 'failed'].includes(it.status)) return;
+    try { onShoot(it, q.items.some((x) => x !== it && !DONE.includes(x.status))); } catch (_) { /* never stops the run */ }
+  }
   function guardIdle() { if (running) throw new Error('A background run is going — stop it first'); }
 
   /** One run: a folder, its label, the Resolve project it's built into, and Prep/Plan settings. */
@@ -310,6 +326,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
       it.result = { ...(it.result || {}), waiting: { files: s.files, gb: Math.round(s.bytes / 1e8) / 10, quietFor: Math.floor(quietFor) } };
       emit();
       if (s.files && !s.copying && quietFor >= quietMin) return;
+      await collectSent();                            // another shoot's plans may be back meanwhile
       await sleep(30 * 1000);
     }
   }
@@ -327,6 +344,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
         if (!s.files) throw new Error('The shoot folder is empty');
         return;
       }
+      await collectSent();
       await sleep(30 * 1000);
     }
   }
@@ -336,24 +354,25 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
     return Number.isFinite(v) && v > 0 ? v : COST_LIMIT_USD;
   }
 
-  /** Every shoot whose batch was sent: wait for Anthropic, then collect (refreshBatch collects an ended one). */
-  async function collectAll() {
-    for (;;) {
-      const open = q.items.filter((it) => it.status === 'planning');
-      if (!open.length || stopping) return;
+  /** Asks Anthropic once about every batch that was sent, and collects the ended ones (refreshBatch does both).
+   *  Called between steps and while waiting, so a shoot is ready to build as soon as its plans are back. */
+  let askedAt = -Infinity;
+  async function collectSent({ always = false } = {}) {
+    if (!always && now() - askedAt < BATCH_ASK_MS) return;
+    const open = q.items.filter((it) => it.status === 'planning');
+    if (!open.length) return;
+    askedAt = now();
+    const before = current;
       for (const it of open) {
         if (stopping) return;
-        eng.useProject(it.project);
-        eng.select({ mc: it.folder, label: it.label, source: 'folder' });
-        let snap = eng.snapshot();
-        const b0 = snap.videos && snap.videos.batch;
-        if (!b0 || b0.id !== it.batchId) {
-          it.status = 'failed'; it.phase = 'plan'; it.error = 'The sent batch is gone from this run';
-          changed();
-          continue;
-        }
-        current = { label: it.label, phase: 'plan' };
+        let snap;
         try {
+          eng.useProject(it.project);
+          eng.select({ mc: it.folder, label: it.label, source: 'folder' });
+          snap = eng.snapshot();
+          const b0 = snap.videos && snap.videos.batch;
+          if (!b0 || b0.id !== it.batchId) throw new Error('The sent batch is gone from this run');
+          current = { label: it.label, phase: 'plan' };
           snap = b0.collected ? snap : await eng.refreshBatch();
           const b = snap.videos && snap.videos.batch;
           if (b && b.collected) {
@@ -361,18 +380,29 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
             if (it.result.failed) it.result.notes = [...(it.result.notes || []), `${it.result.failed} video${it.result.failed === 1 ? '' : 's'} couldn't be planned`];
             it.done = { ...it.done, plan: true };
             it.status = 'ready';
+            it.phase = 'plan';
           } else if (b && !BATCH_LIVE.includes(b.status) && b.status !== 'ended') {
             throw new Error(`The batch ${b.status}`);
           }
         } catch (err) {
-          it.status = 'failed';
-          it.phase = 'plan';
-          it.error = (err && err.message) || String(err);
+          if (!offline(err)) {                        // no connection just now: the batch is still there, ask again later
+            it.status = 'failed';
+            it.phase = 'plan';
+            it.error = (err && err.message) || String(err);
+          }
         } finally {
-          current = null;
+          current = before;
           changed();
+          shootDone(it);
         }
       }
+  }
+
+  /** Nothing left to run: wait for the batches still at Anthropic. */
+  async function collectAll() {
+    for (;;) {
+      if (stopping || !q.items.some((it) => it.status === 'planning')) return;
+      await collectSent({ always: true });
       if (q.items.some((it) => it.status === 'queued')) return;   // a shoot added meanwhile goes first
       if (q.items.some((it) => it.status === 'planning') && !stopping) await sleep(BATCH_WAIT_MS);
     }
@@ -433,6 +463,12 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
         notes: [...((snap.day && snap.day.notes) || [])] };
     } else if (phase === 'transcribe') {
       snap = await eng.runTranscribe({});
+      // Build's listening pass shares the graphics card: if memory ran out, wait for Build and try once more
+      const st = snap.steps.transcribe;
+      if (st.status === 'failed' && /out of memory/i.test([st.error, ...(st.report || [])].join('\n')) && eng.building && eng.building()) {
+        while (eng.building() && !stopping) await sleep(15 * 1000);
+        if (!stopping) snap = await eng.runTranscribe({});
+      }
       if (snap.steps.transcribe.status !== 'done') throw new Error(snap.steps.transcribe.error || `Transcribe ${snap.steps.transcribe.status}`);
     } else if (phase === 'videos') {
       // two slate sources: LPOS's slate log and the Camera 6 read. Either one names the videos; the run
@@ -510,7 +546,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
 
   /** A planned, unbuilt shoot whose day file predates the punch-in angle (1.2.244): run it again. */
   function outdated(it) {
-    if (it.built || it.status === 'planning') return false;
+    if (it.built || it.status === 'planning' || lockedBy(it)) return false;
     try {
       eng.useProject(it.project);
       eng.select({ mc: it.folder, label: it.label, source: 'folder' });
@@ -527,12 +563,17 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
     guardIdle();
     if (!q.items.length) throw new Error('Add a shoot folder first');
     if (eng.busy()) throw new Error(`${eng.busy()} is still running`);
+    // Build (or a step on the page) has one of these shoots
+    const held = q.items.find((it) => lockedBy(it) && (it.label === label || !KEPT.includes(it.status)));
+    if (held) throw new Error(`${held.label}: ${lockedBy(held)} is still running`);
+    const again = new Set(q.items.filter((it) => (it.label === label ? !it.built : !KEPT.includes(it.status) || outdated(it))).map((it) => it.label));
     running = true;
     stopping = false;
+    askedAt = -Infinity;
     q.error = null;
     q.endedAt = null;
-    q.items = q.items.map((it) => (it.label === label && !it.built ? { ...it, status: 'queued', phase: null, error: null, force: true }
-      : ['ready', 'approve', 'planning'].includes(it.status) && !outdated(it) ? it : { ...it, status: 'queued', phase: null, error: null }));
+    q.items = q.items.map((it) => (!again.has(it.label) && KEPT.includes(it.status) ? it
+      : { ...it, status: 'queued', phase: null, error: null, ...(it.label === label && !it.built ? { force: true } : {}) }));
     eng.holdProject(true);
     changed();
     runPromise = loop();
@@ -562,7 +603,9 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
           } finally {
             current = null;
             changed();
+            shootDone(it);
           }
+          await collectSent();                        // a shoot sent earlier may be planned by now
         }
       }
       await collectAll();
@@ -595,7 +638,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, now = (
     return state();
   }
 
-  return { state, add, remove, run, stop, approve, markBuilt, isRunning: () => running, whenIdle: () => runPromise || Promise.resolve() };
+  return { state, add, remove, run, stop, approve, markBuilt, holds, isRunning: () => running, whenIdle: () => runPromise || Promise.resolve() };
 }
 
 module.exports = { createHeadless, scanFolder, probeTakes, wavLevels, PHASES };
