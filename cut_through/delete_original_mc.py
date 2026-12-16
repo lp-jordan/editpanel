@@ -14,6 +14,7 @@ so this runs after Build AND round 2. It deletes only when all of these hold:
     archive bins, another id) is in the project,
   - no timeline uses the original (video or audio).
 Anything else: nothing is deleted, and the report says why.
+Once the original is gone, "MC ORIGINAL" goes too if nothing is left in it (Jordan 2026-12-16).
 
 Run in EditPanel's Resolve worker (or Resolve → Console → Py3, project open):
     LABEL="Session"; OUT_DIR=r"<run folder>"; exec(open(r"C:\\lp-app-ecosystem\\editpanel\\cut_through\\delete_original_mc.py", encoding="utf-8").read())
@@ -28,6 +29,7 @@ LABEL = globals().get("LABEL", "")
 OUT_DIR = globals().get("OUT_DIR") or os.path.expanduser("~/Desktop")
 PIPELINE = (os.path.dirname(os.path.abspath(globals()["__file__"])) if globals().get("__file__")
             else r"C:\lp-app-ecosystem\editpanel\cut_through")
+ORIG_BIN = "MC ORIGINAL"                  # where Build put the original (import_into_resolve.py)
 _lines: List[str] = []
 DELETED = False
 
@@ -74,6 +76,23 @@ def users(project: Any, mc_id: str) -> List[str]:
     return out
 
 
+def remove_empty_bin(mp: Any) -> None:
+    """The archive bin, only when Resolve says it holds no clip and no bin (no answer counts as not empty)."""
+    root = mp.GetRootFolder()
+    for f in _safe(lambda: root.GetSubFolderList(), []) or []:
+        if _safe(lambda: f.GetName()) != ORIG_BIN:
+            continue
+        clips, subs = _safe(lambda: f.GetClipList()), _safe(lambda: f.GetSubFolderList())
+        if clips is None or subs is None or len(clips) or len(subs):
+            say(f"{ORIG_BIN} kept: it isn't empty")
+            continue
+        cur = _safe(lambda: mp.GetCurrentFolder())
+        if cur is not None and _safe(lambda: cur.GetUniqueId()) == _safe(lambda: f.GetUniqueId(), ""):
+            _safe(lambda: mp.SetCurrentFolder(root))
+        ok = _safe(lambda: mp.DeleteFolders([f]), False)
+        say(f"Removed the empty bin {ORIG_BIN}" if ok else f"{ORIG_BIN} is empty but Resolve didn't remove it")
+
+
 def main() -> None:
     global DELETED
     r = globals().get("resolve")
@@ -114,6 +133,7 @@ def main() -> None:
     state["deleted"] = True
     json.dump(state, open(state_path, "w", encoding="utf-8"), indent=1)
     say(f"Deleted the original multicam {name}; Build's copy {state['multicam']} is the one left")
+    remove_empty_bin(mp)
 
 
 try:
