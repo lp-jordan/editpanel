@@ -373,5 +373,54 @@ with tempfile.TemporaryDirectory() as d:
     r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), f"FOLDER={shoot}", "LABEL=R2", f"OUT_DIR={out2}", f"REDO={redo}"], capture_output=True, text=True)
     check("redo: no clips for it: says so", r.returncode != 0, r.stdout[-300:])
 
+with tempfile.TemporaryDirectory() as d:
+    # Jason Huggins 2026-12-16: no C CAM card. ATEM inputs 3 and 4 are off for the solo and live for the conversation;
+    # the ATEM also has a test recording nobody's camera rolled for. ATEM clock 10 frames ahead.
+    shoot, out = os.path.join(d, "fill"), os.path.join(d, "run")
+    n = 960
+    off = np.full((n, 72, 128), 16, np.uint8)
+    for k, tc, card in ((1, "10:00:00:10", "10:00:00:00"), (2, "10:02:00:10", "10:02:00:00"), (3, "10:04:00:10", None)):
+        for i in (1, 2, 3, 4, 6):
+            pic = off if k == 1 and i in (3, 4) else scene(300 * k + i, n)
+            frames_clip(os.path.join(shoot, "Sess", f"CAM {i}", f"Sess CAM {i} 0{k}.mp4"), pic, tc)
+            if card and i in (1, 2, 4) and not (k == 1 and i == 4):
+                frames_clip(os.path.join(shoot, "4K", f"{'ABCD'[i - 1]} CAM", f"{'abcd'[i - 1]}{k}.mov"), pic, card)
+
+    def prep(label, *more):
+        r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), f"FOLDER={shoot}", f"LABEL={label}", f"OUT_DIR={out}", "PUNCH=0",
+                            "SOUND_CHECK=0", *more], capture_output=True, text=True)
+        f = os.path.join(out, f"day_{label}.json")
+        check(f"fill: {label} ran", os.path.isfile(f), r.stdout[-900:] + r.stderr[-800:])
+        day = json.load(open(f))
+        return day, {os.path.basename(p["path"]): p for p in day["picture_clips"]}, r.stdout
+
+    w = os.path.join(d, "t.wav")
+    ltc.write_wav(w, 0.1 * np.sin(np.arange(50 * SR) / 10.0))
+    for k, tc in ((1, "10:00:00:00"), (2, "10:02:00:00")):            # one camera with sound, so Prep has audio
+        frames_clip(os.path.join(shoot, "4K", "A CAM", f"a{k}.mov"), scene(300 * k + 1, n), tc, w)
+    day, now, log = prep("F1")
+    check("fill: Camera 3 from the ATEM, only where it has a picture and a camera rolled",
+          [k for k, p in now.items() if p["angle"] == "Camera 3"] == ["Sess CAM 3 02.mp4"], (sorted(now), day["notes"]))
+    check("fill: in step with the cards", now.get("Sess CAM 3 02.mp4", {}).get("start_tc") == "10:02:00:00", now.get("Sess CAM 3 02.mp4"))
+    check("fill: D CAM is input 4, off in the other recording", now["d2.mov"]["angle"] == "Camera 4"
+          and day["picture_check"]["cards"][os.path.join("4K", "D CAM", "d2.mov")]["input"] == 4, day["picture_check"])
+    check("fill: cards still win over the ATEM", not {"Sess CAM 1 02.mp4", "Sess CAM 2 02.mp4", "Sess CAM 4 02.mp4"} & set(now), sorted(now))
+    at = int(round(now["a2.mov"]["from_sec"] / float(FD)))
+    os.makedirs(out, exist_ok=True)
+    for name, pc, clips in (("a run from before 1.2.268", {k: v for k, v in day["picture_check"].items() if k != "still"},
+                             [p for p in day["picture_clips"] if p["angle"] != "Camera 3"]),
+                            ("a run since", day["picture_check"], day["picture_clips"])):
+        redo = os.path.join(out, "redo_F2.json")
+        json.dump({"day": {**day, "picture_check": pc, "picture_clips": clips}, "videos": [{"from": at + 100, "to": at + 800, "name": "A1 redo"}]}, open(redo, "w"))
+        d2, n2, log = prep("F2", f"REDO={redo}")
+        check(f"fill: Redo of {name} gets Camera 3", set(n2) == {"a2.mov", "b2.mov", "d2.mov", "Sess CAM 3 02.mp4", "Sess CAM 6 02.mp4"}
+              and n2["Sess CAM 3 02.mp4"]["start_tc"] == "10:02:00:00", (sorted(n2), d2["notes"]))
+        check(f"fill: Redo of {name}: pictures read again only when needed", ("Reading the ATEM's picture" in log) == ("before" in name), log[-600:])
+    # a card that can't be told apart from the missing camera: the ATEM's isn't used, and Prep says so
+    frames_clip(os.path.join(shoot, "4K", "D CAM", "d2.mov"), scene(999, n), "10:02:00:00")
+    day, now, log = prep("F3")
+    check("fill: an unknown card keeps the ATEM out, with a note", "Sess CAM 3 02.mp4" not in now
+          and any("could be the same camera as" in x for x in day["notes"]), day["notes"])
+
 print("all passed" if not fails else f"{fails} failed")
 sys.exit(1 if fails else 0)

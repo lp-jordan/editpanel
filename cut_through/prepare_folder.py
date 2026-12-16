@@ -13,7 +13,8 @@ Folder layout (any depth under FOLDER):
   …/A CAM/… (B, C, D)  camera cards (.mxf .mp4 .mov), timecoded by Deity TC-1s: A–D = Camera 1–4.
   …/CAM <n>/…        also camera clips, Camera n
   …/<Session> CAM <n> NN.mp4  the ATEM's own recording (its ISO files, by name). With cards in the
-                     folder only ATEM input 6 (the slate) is used, as Camera 6; inputs 1–4 are listed
+                     folder only ATEM input 6 (the slate) is used, as Camera 6, and any of 1–4 that has
+                     no card, where it has a picture; the rest are listed
                      in the day file ("atem") for the picture check. With no cards, the ATEM inputs are
                      the cameras.
   Copies still in progress (".ingesting"), hidden files and empty files are skipped.
@@ -320,11 +321,14 @@ class Redo:
         pc = self.day.get("picture_check") or {}
         if pc.get("atem_offset") is None or not all(c.get("known") for c in cards):
             return None
+        if "still" not in pc and {a["cam"] for a in atem} & {2, 3, 4} - {c["cam"] for c in cards}:
+            return None                                 # before 1.2.268: a camera the ATEM has may have been left out
         seen: Dict[str, int] = {}                       # folder → the ATEM input it is
         for p, m in (pc.get("cards") or {}).items():
             seen.setdefault(clip_key(p).split("/")[0], m["input"])
         has = {c["cam"] for c in cards}
         return {"atem_offset": pc["atem_offset"], "cards": pc.get("cards") or {}, "still_inputs": pc.get("still_inputs") or [],
+                "still": pc.get("still") or [],
                 "atem_used": [a for a in atem if a.get("known") or (a["cam"] == 6 and 6 not in has)],
                 "inputs_ok": all(seen.get(clip_key(c["path"]).split("/")[0]) == c["cam"] for c in cards), "kept": True}
 
@@ -475,12 +479,13 @@ def place_by_picture(cards: List[dict], atem: List[dict], ffmpeg: str, folder: s
     ATEM's clips move onto the TC-1s' clock. → {atem_offset, cards, atem_used (ATEM clips to use:
     the slate and any input no card covers)}."""
     card_cams = {c["cam"] for c in cards}
-    res = {"atem_offset": None, "cards": {}, "still_inputs": []}
+    res = {"atem_offset": None, "cards": {}, "still_inputs": [], "still": []}
     all_matched = False
+    unsure: Dict[int, List[str]] = {}                   # ATEM input → the cards that could be it
     if run:
         import picture_check
         r = picture_check.check(cards, atem, ffmpeg, say, phase)
-        res.update({"atem_offset": r["atem_offset"], "still_inputs": r["still_inputs"]})
+        res.update({"atem_offset": r["atem_offset"], "still_inputs": r["still_inputs"], "still": r["still"]})
         rel = lambda p: os.path.relpath(p, folder)
         # 1. which ATEM input each card folder is (most of its clips agree)
         votes: Dict[str, Dict[int, int]] = {}
@@ -510,6 +515,14 @@ def place_by_picture(cards: List[dict], atem: List[dict], ffmpeg: str, folder: s
         for c in cards:
             c["cam"] = mapping[os.path.dirname(c["path"])]
         all_matched = not clash and set(want) == {os.path.dirname(c["path"]) for c in cards}
+        # a card whose input isn't certain: which inputs it could be (no clip placed: any of them)
+        for d in sorted(mapping):
+            if d in want and want[d] not in clash:
+                continue
+            looks = [r["clips"][c["path"]]["looks"] for c in cards if os.path.dirname(c["path"]) == d and c["path"] in r["clips"]]
+            for i in {a["cam"] for a in atem}:
+                if not looks or any(x.get(i, 0) >= max(x.values()) - picture_check.MIN_MARGIN for x in looks):
+                    unsure.setdefault(i, []).append(rel(d))
         # 2. each card clip's start: its timecode, unless the picture says otherwise
         for c in cards:
             m = r["clips"].get(c["path"])
@@ -536,15 +549,21 @@ def place_by_picture(cards: List[dict], atem: List[dict], ffmpeg: str, folder: s
     else:
         notes.append("Picture check off: cards placed by their timecode, ATEM angles by the ATEM's clock")
     covered = {c["cam"] for c in cards}
-    use = []
+    use, doubt = [], set()
     for a in atem:
         if a["cam"] == 6 and 6 not in card_cams:
             use.append(a)
-        elif (all_matched and res["atem_offset"] is not None and a["cam"] in (1, 2, 3, 4)
-              and a["cam"] not in covered and a["cam"] not in res["still_inputs"]):
-            use.append(a)
+        elif (res["atem_offset"] is not None and a["cam"] in (1, 2, 3, 4) and a["cam"] not in covered and a["path"] not in res["still"]
+              # only while a camera card rolled: the ATEM's tests and leftovers aren't videos
+              and any(min(a["in_f"] + a["frames"], c["in_f"] + c["frames"]) > max(a["in_f"], c["in_f"]) for c in cards)):
+            if a["cam"] in unsure:
+                doubt.add(a["cam"])
+            else:
+                use.append(a)
     for n in sorted({a["cam"] for a in use if a["cam"] != 6}):
         notes.append(f"Camera {n} comes from the ATEM's recording (no card for input {n})")
+    for n in sorted(doubt):
+        notes.append(f"No card for Camera {n}; the ATEM has it, but it could be the same camera as {' or '.join(unsure[n])}: left out")
     res["atem_used"] = use
     res["inputs_ok"] = all_matched
     return res
@@ -672,6 +691,8 @@ def build_day(st: Dict[str, str]) -> dict:
     if cards and atem:
         check = redo and redo.checked(cards, atem)
     if cards and atem and not check:
+        if redo and all(c.get("known") for c in cards):      # no new card: the other recordings can't tell us anything
+            atem = [a for a in atem if redo.covers(a["in_f"] + redo.atem_offset, a["in_f"] + redo.atem_offset + a["frames"])]
         check = place_by_picture(cards, atem, ffmpeg, folder, notes, st.get("PICTURE_CHECK", "1") != "0")
     clips = cards + (check["atem_used"] if check else []) if cards else atem
     aside = [c for c in atem if c not in clips] if cards else []

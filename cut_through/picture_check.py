@@ -66,17 +66,21 @@ def check(cards: List[dict], atem: List[dict], ffmpeg: str, say=print, phase=pri
     """cards / atem: probed clips {cam, path, name, in_f (frames, by their timecode), fd, frames}.
     Changes nothing; returns
       atem_offset  frames to add to ATEM timecode to get TC-1 time (None: no card matched)
-      clips        {path: {input, input_ok, true_in_f (TC-1 time), score, tc_ok}} for every placed card clip
+      clips        {path: {input, input_ok, true_in_f (TC-1 time), score, tc_ok, looks}} for every placed card clip;
+                   looks = {input: how alike}
                    (input_ok False: placed, but more than one input looks like it)
       unmatched    [(path, why)]
-      still_inputs ATEM inputs with no picture"""
+      still        paths of the ATEM recordings with no picture. Each recording for itself: an input can be
+                   live for the conversations and off for the solos (Jason Huggins, 2026-12-16)
+      still_inputs ATEM inputs with no picture in any recording"""
     sig = {}
     inputs = sorted({a["cam"] for a in atem if a["cam"] != 6})
     for i, a in enumerate([a for a in atem if a["cam"] != 6], 1):
         phase(f"Reading the ATEM's picture {i}/{len([a for a in atem if a['cam'] != 6])} (input {a['cam']})")
         sig[a["path"]] = motion(ffmpeg, a["path"], a["fd"])
-    still = sorted({a["cam"] for a in atem if a["cam"] != 6 and (len(sig[a["path"]]) == 0 or sig[a["path"]].mean() < STILL)})
-    out = {"atem_offset": None, "clips": {}, "unmatched": [], "still_inputs": still}
+    blank = {p for p, s in sig.items() if len(s) == 0 or s.mean() < STILL}
+    still = [i for i in inputs if all(a["path"] in blank for a in atem if a["cam"] == i)]
+    out = {"atem_offset": None, "clips": {}, "unmatched": [], "still": sorted(blank), "still_inputs": still}
     found = []
     for i, c in enumerate(cards, 1):
         phase(f"Matching camera clip {i}/{len(cards)} to the ATEM ({c['name']})")
@@ -92,7 +96,7 @@ def check(cards: List[dict], atem: List[dict], ffmpeg: str, say=print, phase=pri
         best = {}                                    # input → (score, ATEM clip, k)
         tries = []                                   # (ATEM clip, score at every place)
         for a in atem:
-            if a["cam"] == 6 or a["cam"] in still or a["fd"] != c["fd"]:
+            if a["cam"] == 6 or a["path"] in blank or a["fd"] != c["fd"]:
                 continue
             r = ncc(sig[a["path"]], m)
             if not len(r):
@@ -119,7 +123,7 @@ def check(cards: List[dict], atem: List[dict], ffmpeg: str, say=print, phase=pri
                                                 f"next moment {elsewhere:.2f})"))
             continue
         atem_in = a["in_f"] + k - first             # where the card's first frame is, in ATEM time
-        found.append((c, inp, atem_in, score, input_ok))
+        found.append((c, inp, atem_in, score, input_ok, {i: round(b[0], 3) for i, b in best.items()}))
     if found:
         diffs = np.array([c["in_f"] - atem_in for c, _, atem_in, *_ in found], dtype=float)
         rounded = np.round(diffs)
@@ -127,10 +131,10 @@ def check(cards: List[dict], atem: List[dict], ffmpeg: str, say=print, phase=pri
         top = max(votes.items(), key=lambda kv: (kv[1], -abs(kv[0])))[0]
         off = float(np.median(diffs[np.abs(rounded - top) <= 1]))
         out["atem_offset"] = int(round(off))
-        for (c, inp, atem_in, score, input_ok), d in zip(found, diffs):
+        for (c, inp, atem_in, score, input_ok, looks), d in zip(found, diffs):
             ok = abs(d - off) <= 1
             out["clips"][c["path"]] = {"input": inp, "input_ok": bool(input_ok), "score": round(score, 3), "tc_ok": bool(ok),
                                        "true_in_f": int(c["in_f"] if ok else round(atem_in + off)),
-                                       "off_by_frames": int(round(d - off))}
+                                       "off_by_frames": int(round(d - off)), "looks": looks}
     out["inputs"] = inputs
     return out
