@@ -59,6 +59,7 @@ json.dump({"label": label, "words": []}, open(os.path.join(out, "words_%s.json" 
   let prefs = { cutThrough: { pipelineDir: pipe, wxPython: PY, runFolders: { [PROJECT]: runs }, lposProjects: { [PROJECT]: { id: 'linked', name: 'Linked' } },
     headless: { items: [item('A', 'ready'), item('B', 'queued')] } } };
   const sent = [];
+  const order = [];
   let building = 0;
   const done = [];
   const slates = [];
@@ -66,6 +67,8 @@ json.dump({"label": label, "words": []}, open(os.path.join(out, "words_%s.json" 
     sendWorkerRequest: async (p) => {
       if (p.cmd === 'ct_list_multicams') return { data: { multicams: [], audio_timelines: [], project: PROJECT } };
       if (p.cmd === 'list_timelines') return { data: { timelines: [] } };
+      order.push(p.script || p.cmd);
+      if (p.cmd === 'create_project_bins') throw new Error('no bins');      // never stops a Build
       if (p.cmd !== 'ct_run_step') return { data: {} };
       building += 1;
       sent.push({ script: p.script, label: p.settings.LABEL, dir: p.settings.OUT_DIR, bgLabel: (c.snapshot().bg || {}).label });
@@ -111,6 +114,7 @@ json.dump({"label": label, "words": []}, open(os.path.join(out, "words_%s.json" 
   assert.strictEqual(mid.bg.steps.transcribe.status, 'running', 'B still transcribing while A builds');
   await until(() => !c.snapshot().buildAll, 'A built');
   assert.deepStrictEqual(sent.map((x) => x.script), ['headless_media.py', 'build_rough_cut.py', 'delete_original_mc.py']);
+  assert.deepStrictEqual(order.slice(0, 2), ['create_project_bins', 'headless_media.py'], 'the standard bins come first');
   assert.ok(sent.every((x) => x.label === 'A' && path.resolve(x.dir) === path.resolve(dirA) && x.bgLabel === 'B'), JSON.stringify(sent));
   const items = () => Object.fromEntries(c.snapshot().headless.items.map((x) => [x.label, x]));
   assert.strictEqual(items().A.built.ok, true, items().A.built.error);
