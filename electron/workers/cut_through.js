@@ -2818,7 +2818,7 @@ function createCutThrough(opts) {
           skipped.push(`${v.name}: ${err.message}`);
           continue;
         }
-        // a long narration read goes as several parts (one request each, `<id>__p<n>`), joined on collect
+        // a long narration read, or a camera video over the one-pass limit, goes as several parts (one request each, `<id>__p<n>`), joined on collect
         let input = 0;
         for (const p of ctx.parts) {
           let n = null;

@@ -56,6 +56,9 @@ const SHOW_PAUSE_SEC = 1.5;
 // found 74 removals in 118 min; course videos reach Claude as 5–15 min J-code videos. Parts are
 // for planning only: their answers merge back into one edit per chapter (seconds below).
 const PART = { target: 12 * 60, min: 8 * 60, max: 15 * 60 };
+// a talk / conversation goes in one pass, unless it is over MAX_WORDS (a podcast with no slate codes is
+// one 94-min video: Frenzy 2026-12-15, 15,039 words) — then in parts of about this long
+const LONG_PART = { target: 35 * 60, min: 20 * 60, max: 45 * 60 };
 const PART_CONTEXT_WORDS = 60;     // read-only words shown either side of a part
 const PART_PARALLEL = 3;           // live: parts asked at once
 const ENERGY_EVERY_SEC = 10;      // energy hints: one reading per talker per ~10 s at most
@@ -254,10 +257,16 @@ function partRanges(tokens, frameSec, part = PART) {
   return out;
 }
 
-/** Plain words of tokens (no numbers): the read-only context beside a part. */
-function plainText(tokens, frameSec) {
+/** Plain words of tokens (no numbers): the read-only context beside a part. With `speakers`, a label
+ *  wherever the talker changes. */
+function plainText(tokens, frameSec, speakers = null) {
   if (!tokens.length) return '';
-  return `[${clock(tokens[0].s * frameSec)}] ${tokens.map((t) => (t.kind === 'u' ? '⟨sound⟩' : t.text)).join(' ')}`;
+  let who = null;
+  return `[${clock(tokens[0].s * frameSec)}] ${tokens.map((t) => {
+    const label = speakers && t.who !== who ? `${speakers[t.who] || t.who}: ` : '';
+    who = t.who;
+    return label + (t.kind === 'u' ? '⟨sound⟩' : t.text);
+  }).join(' ')}`;
 }
 
 /** The stretch of the manuscript a part covers: from a little before where its first words are
@@ -554,26 +563,32 @@ function preparePlan({ label, wordsPath, dayPath, promptPath, start, end, model,
     : null;
   const narration = day.source === 'audio_timeline';
   const script = String(manuscript || '').trim();
-  const narrationMeta = ({ minutes, words: nw, unheard: nu, text, part = null }) => [
-    `Recording: ${label}, ${minutes.toFixed(1)} min of audiobook narration, one narrator, ` +
-      `${nw} words, ${nu} unheard-sound marks. Audio only: there are no camera angles and no shots.`,
-    ...(part ? ['', `This is part ${part.n} of ${part.of} of one longer recording; each part is edited on its own and the parts are joined in order. ` +
+  // what a part is told about its place in the whole, with the read-only words either side
+  const partNote = (part) => (part ? ['', `This is part ${part.n} of ${part.of} of one longer recording; each part is edited on its own and the parts are joined in order. ` +
       'The lines under "Just before this part" and "Just after this part" are context only (no token numbers): they are edited in the neighbouring part. ' +
       'Use them at your part\'s edges: a line at the end of your part that is read again just after it is an earlier take (remove it here); ' +
       'a line at the start of your part that re-reads one just before it is the take to keep. Never refer to them in removals, beats or notes.',
     ...(part.before ? ['', `Just before this part:\n${part.before}`] : []),
-    ...(part.after ? ['', `Just after this part:\n${part.after}`] : [])] : []),
+    ...(part.after ? ['', `Just after this part:\n${part.after}`] : [])] : []);
+  const narrationMeta = ({ minutes, words: nw, unheard: nu, text, part = null }) => [
+    `Recording: ${label}, ${minutes.toFixed(1)} min of audiobook narration, one narrator, ` +
+      `${nw} words, ${nu} unheard-sound marks. Audio only: there are no camera angles and no shots.`,
+    ...partNote(part),
     `Delivery: ${DELIVERY.narration}`,
     ...(text ? ['', 'The manuscript for this part of the recording (what the narrator should read; the transcript is what they actually said):',
       `<manuscript>\n${text}\n</manuscript>`] : ['', 'No manuscript was given: judge the takes from the transcript alone.']),
     ...(String(direction || '').trim() ? ['', `Direction from Jordan for this recording (follow it; where it disagrees with the guidelines in your brief, it wins):`,
       String(direction).trim()] : [])
   ].join('\n');
-  const meta = narration ? narrationMeta({ minutes: (e0 - s0) * frameSec / 60, words: nWords, unheard: nUnheard, text: script }) : [
-    `Recording: ${label}, ${((e0 - s0) * frameSec / 60).toFixed(1)} min, ` +
+  const cameraMeta = ({ minutes, words: nw, unheard: nu, part = null }) => [
+    `Recording: ${label}, ${minutes.toFixed(1)} min, ` +
       (multi ? `${people.length} people, each on their own mic (${people.join(', ')}); a line's label says who is talking, ` :
         `one speaker (audio: ${talker || 'mic'}), `) +
-      `${nWords} words, ${nUnheard} unheard-sound marks${words.unheard ? '' : ' (this transcript predates unheard-sound detection)'}.`,
+      `${nw} words, ${nu} unheard-sound marks${words.unheard ? '' : ' (this transcript predates unheard-sound detection)'}.`,
+    ...partNote(part),
+    ...(part ? [`The edit plays straight through from part to part: ${[
+      part.n > 1 ? 'your part starts mid-recording, so it has no opening shot and no pre-roll (start on whoever is talking)' : '',
+      part.n < part.of ? 'your part stops mid-recording, so it has no closing shot and no post-roll' : ''].filter(Boolean).join('; ')}.`, ''] : []),
     `Delivery: ${DELIVERY[delivery] || DELIVERY.scripted}`,
     `Angles:\n${roster.map((x) => `- ${x}`).join('\n')}`,
     ...(insertNote ? [insertNote] : []),
@@ -585,27 +600,30 @@ function preparePlan({ label, wordsPath, dayPath, promptPath, start, end, model,
     ...(String(direction || '').trim() ? ['', `Direction from Jordan for this recording (follow it; where it disagrees with the guidelines in your brief, it wins):`,
       String(direction).trim()] : [])
   ].join('\n');
-  // one pass over a whole day can run out of output room and is billed anyway (2026-11-06):
-  // refuse a section that long before sending it (~6,200 words per raw hour)
-  const ranges = narration ? partRanges(tokens, frameSec) : [[0, tokens.length - 1]];
+  const partMeta = narration ? narrationMeta : cameraMeta;
+  const meta = partMeta({ minutes: (e0 - s0) * frameSec / 60, words: nWords, unheard: nUnheard, text: script });
+  // one pass over a whole day can run out of output room and is billed anyway (2026-11-06): a camera
+  // video over MAX_WORDS goes in parts too
+  const ranges = narration ? partRanges(tokens, frameSec)
+    : nWords > MAX_WORDS ? partRanges(tokens, frameSec, LONG_PART) : [[0, tokens.length - 1]];
   const parts = ranges.length < 2
     ? [{ range: ranges[0], transcript, meta, nWords, minutes: (e0 - s0) * frameSec / 60 }]
     : ranges.map((range, k) => {
       const [i0, i1] = range;
       const own = tokens.slice(i0, i1 + 1);
       const words = own.filter((t) => t.kind === 'w').length;
-      const before = plainText(tokens.slice(0, i0).filter((t) => t.kind === 'w').slice(-PART_CONTEXT_WORDS), frameSec);
-      const after = plainText(tokens.slice(i1 + 1).filter((t) => t.kind === 'w').slice(0, PART_CONTEXT_WORDS), frameSec);
+      const before = plainText(tokens.slice(0, i0).filter((t) => t.kind === 'w').slice(-PART_CONTEXT_WORDS), frameSec, speakers);
+      const after = plainText(tokens.slice(i1 + 1).filter((t) => t.kind === 'w').slice(0, PART_CONTEXT_WORDS), frameSec, speakers);
       const text = script ? manuscriptSlice(script, tokens, range, ranges[k + 1]) : '';
       return { range, nWords: words, minutes: (own[own.length - 1].e - own[0].s) * frameSec / 60,
         transcript: renderTranscript(tokens, frameSec, speakers, energy, range),
-        meta: narrationMeta({ minutes: (own[own.length - 1].e - own[0].s) * frameSec / 60, words, unheard: own.length - words, text,
+        meta: partMeta({ minutes: (own[own.length - 1].e - own[0].s) * frameSec / 60, words, unheard: own.length - words, text,
           part: { n: k + 1, of: ranges.length, before, after } }) };
     });
+  // parts stay far under this; only a broken transcript (hours of words in minutes) gets here
   const longest = Math.max(...parts.map((p) => p.nWords));
   if (longest > MAX_WORDS) {
-    throw new Error(`Too long for one Claude pass: ${longest} words (about ${(longest / 6200).toFixed(1)} h). ` +
-      `Pick a From/To of about ${Math.floor(MAX_WORDS / 6200 * 4) * 15} minutes or less.`);
+    throw new Error(`Too long for one Claude pass: ${longest} words in one part. Pick a shorter From/To.`);
   }
   parts.forEach((p) => { p.params = requestParams({ model: model || DEFAULT_MODEL, effort, system, transcript: p.transcript, meta: p.meta, angles }); });
   const params = parts[0].params;

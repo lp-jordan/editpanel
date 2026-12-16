@@ -50,6 +50,10 @@ read-only context either side and its own stretch of the manuscript; the answers
 edit, so `place_cuts.py` and Build are unchanged. Live: 3 parts at a time; batch: one request per
 part (`c01__p1`…), and a failed part fails the chapter. Tests: `node scripts/test-narration-parts.js`.
 
+**Long camera videos in parts (1.2.264).** A talk or conversation goes to Claude in one pass up to
+15,000 words. Over that (a podcast with no slate codes is one 94-min video) it is planned in ~35-min
+parts (`LONG_PART`), split at pauses and joined the same way as narration, shots included.
+
 **Slide reads with no manuscript (1.2.190).** "No manuscript (split at slides)" makes one chapter,
 so one timeline, per spoken slide cue ("Slide 12, titled Humidity Effects…"), named `Slide 12
 Humidity Effects…` (`findSlides` in `cut_through_narration.js`). The longest rising run of slide

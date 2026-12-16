@@ -123,6 +123,43 @@ const script = long.words.map((w) => w.w).join(' ');
 }
 console.log('✓ preparePlan: parts numbered with the read\'s token numbers, told part k of n, context either side, own manuscript stretch; mergeParts drops numbers outside a part');
 
+// ── a camera video over the one-pass limit (a 94-min podcast with no slate codes, Frenzy 2026-12-15) ──
+{
+  const words = [];
+  let t = 30;
+  for (let n = 0; n < 15500; n += 1) {
+    const mic = Math.floor(n / 40) % 2 ? 'Camera 3' : 'Camera 2';
+    words.push({ mic, w: `w${n}`, s: t, e: t + 6, own: true, a: 0.9 });
+    t += n % 40 === 39 ? 30 : 8;
+  }
+  const convoDay = { frame_sec: [1001, 24000], length_sec: t / FPS, source: 'folder', multicam: 'Pod', angles: ['Camera 1', 'Camera 2', 'Camera 3'] };
+  fs.writeFileSync(path.join(DIR, 'wordsC.json'), JSON.stringify({ mics: ['Camera 2', 'Camera 3'], words, unheard: [] }));
+  fs.writeFileSync(path.join(DIR, 'dayC.json'), JSON.stringify(convoDay));
+  const args = { label: 'C', wordsPath: path.join(DIR, 'wordsC.json'), dayPath: path.join(DIR, 'dayC.json'),
+    promptPath: path.join(PIPELINE, 'editor_briefs', 'conversation.md'), start: 0, end: t + 60, delivery: 'convo' };
+  const ctx = claudeLib.preparePlan(args);
+  assert.ok(ctx.parts.length >= 2, `${ctx.parts.length} part(s)`);
+  assert.strictEqual(ctx.parts[0].range[0], 0);
+  assert.strictEqual(ctx.parts[ctx.parts.length - 1].range[1], ctx.tokens.length - 1);
+  ctx.parts.forEach((p, k) => {
+    if (k) assert.strictEqual(p.range[0], ctx.parts[k - 1].range[1] + 1, 'parts must touch');
+    assert.ok(p.minutes <= 45.01, `part ${k + 1}: ${p.minutes.toFixed(1)} min`);
+    const msg = p.params.messages[0].content;
+    assert.ok(msg.includes(`This is part ${k + 1} of ${ctx.parts.length}`) && msg.includes('close-up of the person speaking'), msg.slice(0, 600));
+    assert.strictEqual(k > 0, msg.includes('no opening shot'));
+    assert.strictEqual(k < ctx.parts.length - 1, msg.includes('no closing shot'));
+    if (k) assert.ok(/Just before this part:\n\[[0-9:]+\] Camera \d: /.test(msg), 'context without talkers');
+  });
+  // shots from every part survive the merge
+  const merged = claudeLib.mergeParts(ctx, ctx.parts.map((p) => ({ parsed: { removals: [], beats: [], notes: [], shots: [{ from: p.range[0], angle: 'Camera 2', why: '' }] }, usage: {}, model: 'm' })));
+  assert.deepStrictEqual(merged.parsed.shots.map((x) => x.from), ctx.parts.map((p) => p.range[0]));
+  // under the limit: one pass, as before
+  const short = claudeLib.preparePlan({ ...args, end: words[14000].s });
+  assert.strictEqual(short.parts.length, 1);
+  assert.ok(!short.params.messages[0].content.includes('This is part'));
+}
+console.log('✓ camera video over 15,000 words: planned in parts of ≤ 45 min with talkers, shots joined; under it, one pass');
+
 // ── 4 + 5. engine ─────────────────────────────────────────────
 (async () => {
   const FILES = path.join(TMP, 'runs');
