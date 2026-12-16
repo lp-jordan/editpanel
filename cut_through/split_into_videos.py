@@ -20,6 +20,7 @@ Report saved to OUT_DIR/split_<timeline>.txt.
 
 import json
 import os
+import re
 import time
 from typing import Any, Dict, List, Optional
 
@@ -70,10 +71,21 @@ def _common():
 
 
 def find_folder(root: Any, path: str) -> Optional[Any]:
-    current = root
     segs = [x.strip() for x in path.split(" / ") if x.strip()]
     if segs and segs[0].lower() == str(_safe(lambda: root.GetName(), "")).lower():
         segs = segs[1:]                                # "MASTER / ..." = the root bin itself
+    home = _common().bins_home(root)                   # the bins may have been moved into another one
+    return _down(root, segs) or (_down(home, segs) if home is not root else None)
+
+
+def first_run_bin(root: Any, names: List[str]) -> Optional[Any]:
+    """A Redo's timelines ("A1 redo", "A1 redo 2") go where the first run's are; None for any other Build."""
+    was = {re.sub(r" redo(?: \d+)?$", "", n) for n in names if re.search(r" redo(?: \d+)?$", n)}
+    return was and _common().bin_with(root, lambda c: c.GetName() in was
+                                      and "timeline" in str(c.GetClipProperty("Type") or "").lower()) or None
+
+
+def _down(current: Any, segs: List[str]) -> Optional[Any]:
     for seg in segs:
         current = next((c for c in (_safe(lambda: current.GetSubFolderList(), []) or [])
                         if _safe(lambda: c.GetName()) == seg), None)
@@ -195,10 +207,11 @@ def main() -> None:
         r = dvr.scriptapp("Resolve")
     project = r.GetProjectManager().GetCurrentProject()
     mp = project.GetMediaPool()
-    seq = find_folder(mp.GetRootFolder(), SEQ_BIN) if SEQ_BIN else None
-    if SEQ_BIN and not seq:
-        raise RuntimeError(f"No bin {SEQ_BIN!r}")
     spec = json.load(open(os.path.join(OUT_DIR, RANGES), encoding="utf-8"))
+    root = mp.GetRootFolder()
+    seq = (first_run_bin(root, [v["name"] for v in spec["videos"]]) or find_folder(root, SEQ_BIN)) if SEQ_BIN else None
+    if SEQ_BIN and not seq and not all(re.search(r" redo(?: \d+)?$", v["name"]) for v in spec["videos"]):
+        raise RuntimeError(f"No bin {SEQ_BIN!r}")       # a Redo leaves its timelines where Resolve put them
     _report = f"split_{spec['timeline']}.txt"
     timelines = {project.GetTimelineByIndex(i).GetName(): project.GetTimelineByIndex(i)
                  for i in range(1, int(project.GetTimelineCount()) + 1)}
@@ -275,7 +288,7 @@ def main() -> None:
         items = timeline_items(mp.GetRootFolder(), set(built))
         _safe(lambda: mp.MoveClips(list(items.values()), seq), False)
         landed = timeline_items(seq, set(built))
-        say(f"Cut timelines in '{SEQ_BIN}': {len(landed)}/{len(built)}")
+        say(f"Cut timelines in '{_safe(lambda: seq.GetName(), SEQ_BIN)}': {len(landed)}/{len(built)}")
     if clean == len(spec["videos"]) and not KEEP_JOINED:
         other = next((project.GetTimelineByIndex(i) for i in range(1, int(project.GetTimelineCount()) + 1)
                       if project.GetTimelineByIndex(i).GetName() != spec["timeline"]), None)

@@ -1339,7 +1339,7 @@ function createCutThrough(opts) {
   }
 
   /** The project's standard bins (FOOTAGE … SFX, GFX, EXPORT): the missing ones are made before
-   *  every Build. A bin that can't be made is logged and never stops the Build. */
+   *  every Build but a Redo's, which adds only what it needs. A bin that can't be made is logged and never stops the Build. */
   async function standardBins(step) {
     try {
       const { made = [], failed = [] } = (await sendWorkerRequest({ cmd: 'create_project_bins' }, 'resolve'))?.data || {};
@@ -1357,7 +1357,7 @@ function createCutThrough(opts) {
     st.progress = { phase: 'Waiting for Resolve', phaseAt: Date.now(), bar: null };
     emit();
     const { pipelineDir } = settings();
-    if (step === 'build') await standardBins(step);
+    if (step === 'build' && !(s.day && s.day.only)) await standardBins(step);
     try {
       const res = await sendWorkerRequest({ cmd: 'ct_run_step', pipeline_dir: pipelineDir, script, settings: stepSettings, trace_id: st.traceId }, 'resolve');
       const data = res?.data || {};

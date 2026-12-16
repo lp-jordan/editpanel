@@ -1,5 +1,6 @@
 from typing import Any, Callable, Dict, List, Optional
 
+from . import ct_common
 from .import_media import BIN_PATH_SEPARATOR, _folder_name, _subfolders
 
 
@@ -55,7 +56,7 @@ def ensure_bins(media_pool: Any, bins_structure: Dict[str, Any], log: Callable[[
         log(f"✅ Created bin: {path}" if folder else f"❌ Failed to create bin: {path}")
         return folder
 
-    root = media_pool.GetRootFolder()
+    root = ct_common.load().bins_home(media_pool.GetRootFolder())   # the bins may have been moved into another one
     for main_bin, sub_bins in bins_structure.items():
         main_folder = ensure(root, main_bin, main_bin)
         if main_folder:

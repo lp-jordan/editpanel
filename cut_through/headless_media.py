@@ -8,6 +8,7 @@ multicam, then check it is the multicam the plans were made for. Plan: docs/cut-
      keeping the project's own bin layout: <FOOTAGE_BIN> / <shoot folder> / CAM n, and
      <FOOTAGE_BIN> / <shoot folder> / AUDIO / <take> for the mixer's mic files (never the LTC track).
      A file already in the media pool (same path) is used where it is.
+     A Redo (redo_<LABEL>.json) adds only what's missing, beside the first run's footage and multicam.
   2. Sets the Start TC of any clip Prep placed by picture (its file's timecode was wrong: a TC-1 not
      plugged in, the ATEM's own clock), then makes the multicam the way the multicam button does (create_multicam.py):
      cameras 1–4 and 6, synced by timecode, angles named by camera number, into SEQUENCES / MC.
@@ -75,10 +76,28 @@ def child(mp: Any, parent: Any, name: str) -> Any:
 
 
 def bin_path(mp: Any, parts: List[str]) -> Any:
-    f = mp.GetRootFolder()
+    f = _c.bins_home(mp.GetRootFolder())
     for p in parts:
         f = child(mp, f, p)
     return f
+
+
+def is_multicam(c: Any) -> bool:
+    return "multicam" in str(_safe(lambda: c.GetClipProperty("Type"), "")).lower()
+
+
+def session_bin(mp: Any, paths: set) -> Any:
+    """The bin an earlier run's footage is in: the one above its CAM n bins (or the bin itself when the
+    clips sit loose in it). None when none of these files is in the project."""
+    root = mp.GetRootFolder()
+    votes = {}
+    for _, parent, f in _c._folders(root):
+        n = sum(1 for c in _safe(lambda: f.GetClipList(), []) or [] if norm(_safe(lambda: c.GetClipProperty("File Path"), "")) in paths)
+        if n:
+            home = parent if re.match(r"cam\s*\d+$", str(_safe(lambda: f.GetName(), "")).strip(), re.I) else f
+            k = _safe(lambda: home.GetUniqueId()) or id(home)
+            votes[k] = (votes.get(k, (0, home))[0] + n, home)
+    return max(votes.values(), key=lambda x: x[0])[1] if votes else None
 
 
 def compare(xml: str, mc_name: str, day: dict) -> List[str]:
@@ -133,7 +152,10 @@ def main() -> None:
     # 0. an earlier morning run's multicam (by id) is used again; any other one of that name stops here
     state_path = os.path.join(OUT_DIR, f"headless_{LABEL}.json")
     state = json.load(open(state_path, encoding="utf-8")) if os.path.isfile(state_path) else {}
-    mc_bin = bin_path(mp, MC_BIN)
+    redo_path = os.path.join(OUT_DIR, f"redo_{LABEL}.json")
+    redo = json.load(open(redo_path, encoding="utf-8")) if os.path.isfile(redo_path) else None
+    mc_bin = (redo and _c.bin_with(mp.GetRootFolder(), lambda c: is_multicam(c) and c.GetName() == redo.get("of"))) \
+        or bin_path(mp, MC_BIN)
     existing = [c for c in _safe(lambda: mc_bin.GetClipList(), []) or [] if _safe(lambda: c.GetName()) == mc_name]
     mine = [c for c in existing if state.get("id") and _safe(lambda: c.GetUniqueId()) == state["id"]]
     if existing and not mine:
@@ -142,11 +164,12 @@ def main() -> None:
 
     # 1. the files, into the footage bin
     phase("Importing the footage")
-    in_pool = {}
+    in_pool, copies = {}, {}
     for _, c in walk(mp.GetRootFolder(), set()):
         fp = norm(_safe(lambda: c.GetClipProperty("File Path"), ""))
         if fp:
             in_pool.setdefault(fp, c)
+            copies.setdefault(fp, []).append(c)
     groups = {}
     for p in day["picture_clips"]:
         if p.get("punch"):
@@ -155,6 +178,8 @@ def main() -> None:
     for m in day["mics"]:
         if not m.get("camera"):
             groups.setdefault(("AUDIO", m.get("take") or "mixer"), []).append(m["path"])
+    beside = redo and session_bin(mp, {norm(p["path"]) for p in day["picture_clips"]})
+    into = _safe(lambda: beside.GetName(), "?") if beside else f"{FOOTAGE_BIN} / {session}"
     imported = reused = 0
     failed = []
     for sub, paths in sorted(groups.items()):
@@ -166,14 +191,16 @@ def main() -> None:
         missing = [p for p in new if not os.path.isfile(p)]
         if missing:
             raise RuntimeError(f"{len(missing)} file(s) the plans use are gone, e.g. {missing[0]}")
-        folder = bin_path(mp, [FOOTAGE_BIN, session, *sub])
+        folder = beside or bin_path(mp, [FOOTAGE_BIN, session])
+        for p in sub:
+            folder = child(mp, folder, p)
         mp.SetCurrentFolder(folder)
         got = _safe(lambda: mp.ImportMedia(new), []) or []
         for c in got:
             in_pool.setdefault(norm(_safe(lambda: c.GetClipProperty("File Path"), "")), c)
         imported += len(got)
         failed += [p for p in new if norm(p) not in in_pool]
-    say(f"1. Footage into {FOOTAGE_BIN} / {session}: {imported} imported, {reused} already in the project")
+    say(f"1. Footage into {into}: {imported} imported, {reused} already in the project")
     if failed:
         raise RuntimeError(f"Resolve didn't import {len(failed)} file(s), e.g. {failed[0]}")
 
@@ -193,9 +220,12 @@ def main() -> None:
                 raise RuntimeError(f"{p['path']} isn't in the media pool")
             if p.get("file_tc"):                     # Prep placed it by picture: its own timecode is wrong
                 want = p["start_tc"]
-                if str(_safe(lambda: c.GetClipProperty("Start TC")) or "") != want:
-                    _safe(lambda: c.SetClipProperty("Start TC", want), False)
-                    if str(_safe(lambda: c.GetClipProperty("Start TC")) or "") != want:
+                # every copy of the file in the project: Resolve may pick any of them for the cut
+                for one in copies.get(norm(p["path"])) or [c]:
+                    if str(_safe(lambda: one.GetClipProperty("Start TC")) or "") == want:
+                        continue
+                    _safe(lambda: one.SetClipProperty("Start TC", want), False)
+                    if str(_safe(lambda: one.GetClipProperty("Start TC")) or "") != want:
                         raise RuntimeError(f"Couldn't set {os.path.basename(p['path'])}'s Start TC to {want} "
                                            f"(its file says {p['file_tc']}, which is wrong) — set it in Clip Attributes, then Build again")
                     say(f"   {os.path.basename(p['path'])}: Start TC {p['file_tc']} → {want} (placed by picture)")

@@ -99,7 +99,7 @@ def rename(item, name):
 
 def bin_named(mp, name):
     root = mp.GetRootFolder()
-    return next((f for f in (root.GetSubFolderList() or []) if f.GetName() == name), None) or mp.AddSubFolder(root, name)
+    return _c.find_bin(root, name) or mp.AddSubFolder(_c.bins_home(root), name)
 
 
 def picture(tl):

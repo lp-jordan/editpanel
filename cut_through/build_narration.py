@@ -17,6 +17,7 @@ Run line (EditPanel's Resolve worker sets these):
 """
 import json
 import os
+import re
 from typing import Any, Dict, List
 
 
@@ -193,7 +194,7 @@ def main() -> None:
     day = json.load(open(DAY_FILE, encoding="utf-8"))
     if day.get("source") != "audio_timeline":
         raise RuntimeError("Not a narration run (the day file is from a multicam)")
-    seq = find_folder(mp.GetRootFolder(), SEQ_BIN) if SEQ_BIN else None
+    seq = (find_folder(mp.GetRootFolder(), SEQ_BIN) or find_folder(_c.bins_home(mp.GetRootFolder()), re.sub(r"^\s*master\s*/", "", SEQ_BIN, flags=re.I))) if SEQ_BIN else None
     if SEQ_BIN and not seq:
         say(f"   no bin {SEQ_BIN!r}: the timelines go in the current bin")
     phase("Finding the session's files in the media pool")

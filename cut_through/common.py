@@ -8,7 +8,7 @@ _common() loader instead of `import common`, because they run three ways (plain 
 exec'd by EditPanel's Resolve worker with __file__ set, and pasted into Resolve's console without
 __file__), and Resolve's long-lived Python would otherwise keep a stale copy in sys.modules.
 
-  Resolve media pool   ARCHIVE_BINS, _safe, walk
+  Resolve media pool   ARCHIVE_BINS, _safe, walk, bins_home, find_bin, bin_with
   timelines            unlink_timeline
   FCPXML               secs, attrs, frame_duration, bundle_xml, export_multicam
   angles               cam_no, angle_of
@@ -42,6 +42,41 @@ def walk(folder: Any, skip=ARCHIVE_BINS):
     for sub in _safe(lambda: folder.GetSubFolderList(), []) or []:
         if _safe(lambda: sub.GetName()) not in skip:
             yield from walk(sub, skip)
+
+
+def _folders(folder: Any, depth: int = 0):
+    """(depth, parent, folder) for every bin under `folder`."""
+    for sub in _safe(lambda: folder.GetSubFolderList(), []) or []:
+        yield depth + 1, folder, sub
+        yield from _folders(sub, depth + 1)
+
+
+def bins_home(root: Any) -> Any:
+    """The bin that holds the project's main bins (FOOTAGE, SEQUENCES): the root, unless the editor moved
+    them all into another one (Jason Huggins, 2026-12-16: a Build made the whole set again). More than
+    one such bin: the root."""
+    has = lambda f: {str(_safe(lambda: x.GetName(), "")).strip().upper() for x in _safe(lambda: f.GetSubFolderList(), []) or []}
+    main = {"FOOTAGE", "SEQUENCES"}
+    if has(root) & main:
+        return root
+    homes = [f for _, _, f in _folders(root) if main <= has(f)]
+    return homes[0] if len(homes) == 1 else root
+
+
+def find_bin(root: Any, name: str) -> Optional[Any]:
+    """The bin of that name nearest the top, or None."""
+    hits = [(d, f) for d, _, f in _folders(root) if _safe(lambda: f.GetName()) == name]
+    return min(hits, key=lambda x: x[0])[1] if hits else None
+
+
+def bin_with(root: Any, test: Callable[[Any], bool]) -> Optional[Any]:
+    """The bin holding the most clips that pass `test` (archive bins left out), or None."""
+    count = {}
+    for f, c in walk(root):
+        if _safe(lambda: test(c), False):
+            k = _safe(lambda: f.GetUniqueId()) or id(f)
+            count[k] = (count.get(k, (0, f))[0] + 1, f)
+    return max(count.values(), key=lambda x: x[0])[1] if count else None
 
 
 # ── timelines ────────────────────────────────────────────────────────────────

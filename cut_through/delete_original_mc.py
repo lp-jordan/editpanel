@@ -79,7 +79,7 @@ def users(project: Any, mc_id: str) -> List[str]:
 def remove_empty_bin(mp: Any) -> None:
     """The archive bin, only when Resolve says it holds no clip and no bin (no answer counts as not empty)."""
     root = mp.GetRootFolder()
-    for f in _safe(lambda: root.GetSubFolderList(), []) or []:
+    for _, _, f in list(_c._folders(root)):
         if _safe(lambda: f.GetName()) != ORIG_BIN:
             continue
         clips, subs = _safe(lambda: f.GetClipList()), _safe(lambda: f.GetSubFolderList())

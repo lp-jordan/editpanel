@@ -594,8 +594,7 @@ def main() -> None:
         say("✗ SELF-CHECK FAILED — the copy looks broken; original left in place, nothing archived")
     if ARCHIVE and len(after) > len(before) and globals().get("CHECK_OK", True):
         root = mp.GetRootFolder()
-        dest = next((f for f in (root.GetSubFolderList() or []) if f.GetName() == ORIG_BIN), None) \
-            or mp.AddSubFolder(root, ORIG_BIN)
+        dest = _c.find_bin(root, ORIG_BIN) or mp.AddSubFolder(_c.bins_home(root), ORIG_BIN)
         new_names = {x.GetName() for x in new}
         raw = [project.GetTimelineByIndex(i) for i in range(1, int(project.GetTimelineCount()) + 1)]
         raw = [x for x in raw if x.GetName() not in new_names and orig_id in uses(x)]
