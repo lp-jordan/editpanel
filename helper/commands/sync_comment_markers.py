@@ -11,8 +11,8 @@ set to this helper as the "desired state" for the timeline. The helper:
   3. Removes any comment marker whose comment isn't in the target set —
      covers BOTH "comment now done in LPOS" AND "comment deleted" in one rule.
   4. Adds any target comment that doesn't already have a marker.
-  5. Leaves markers whose comment is still in target untouched — preserves
-     manual note edits the editor made between pulls.
+  5. Leaves markers whose comment is still in target where they are, with the
+     editor's note edits. Only the old red ones change: they turn blue.
 
 Marker tag (customData): `lpos:{commentId}`, where commentId is the stable LPOS
 comment_id. Markers placed before 2026-10-02 are tagged `frameio:{frameioId}`;
@@ -61,7 +61,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 TAG_PREFIX = "lpos:"
 LEGACY_TAG_PREFIX = "frameio:"
-MARKER_COLOR = "Red"
+MARKER_COLOR = "Blue"         # its own colour: cut-through marks in red, yellow and purple
+OLD_MARKER_COLOR = "Red"      # until 1.2.271; a pull turns these blue where they sit
+NUDGE_FRAMES = 5              # Resolve keeps one marker per frame: a taken frame moves a comment this far at most
 
 
 def _find_timeline_by_uid(project: Any, target_uid: str) -> Optional[Any]:
@@ -151,6 +153,25 @@ def _retag_legacy_marker(timeline: Any, frame: int, marker: Dict[str, Any],
                                        duration, f"{TAG_PREFIX}{comment_id}"))
     except Exception:
         return False
+
+
+def _recolor(timeline: Any, frame: int, marker: Dict[str, Any], comment_id: str) -> None:
+    """Old red comment marker → blue, same frame, name, note and duration. Resolve can't change a
+    marker's colour, so it is delete + re-add; if blue is refused the red one goes back."""
+    tag = f"{TAG_PREFIX}{comment_id}"
+    if not _delete_marker(timeline, tag, frame):
+        return
+    try:
+        duration = max(1, int(float(marker.get("duration") or 1)))
+    except (TypeError, ValueError):
+        duration = 1
+    for color in (MARKER_COLOR, OLD_MARKER_COLOR):
+        try:
+            if timeline.AddMarker(frame, color, str(marker.get("name") or ""), str(marker.get("note") or ""),
+                                  duration, tag):
+                return
+        except Exception:
+            pass
 
 
 def handle_sync_comment_markers(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -247,8 +268,16 @@ def handle_sync_comment_markers(payload: Dict[str, Any]) -> Dict[str, Any]:
             if report_id:
                 removed_records.append({"commentId": report_id, "frame": frame_for_record})
 
+    for cid in existing_ids & target_ids:
+        if existing[cid][1].get("color") == OLD_MARKER_COLOR:
+            _recolor(timeline, existing[cid][0], existing[cid][1], cid)
+
     # ── Add (target comments not yet on the timeline) ─────────────────────────
     placed_records: List[Dict[str, Any]] = []
+    try:
+        taken = {int(f) for f in (timeline.GetMarkers() or {})}
+    except Exception:
+        taken = set()
     for comment in to_add:
         cid = comment["commentId"]
         try:
@@ -274,6 +303,10 @@ def handle_sync_comment_markers(payload: Dict[str, Any]) -> Dict[str, Any]:
         # whether the frame is placeable. Any rejection (out-of-range, drop-
         # frame mismatch, etc.) becomes a skipped[] row with the frame number
         # so the editor sees exactly where it tried.
+        # A frame that already has a marker (cut-through's, or another comment's) would refuse it:
+        # take the next free one.
+        marker_frame = next((f for f in range(marker_frame, marker_frame + NUDGE_FRAMES + 1) if f not in taken),
+                            marker_frame)
         try:
             ok = bool(timeline.AddMarker(marker_frame, MARKER_COLOR, name, note,
                                           duration_frames, custom_data))
@@ -282,6 +315,7 @@ def handle_sync_comment_markers(payload: Dict[str, Any]) -> Dict[str, Any]:
                             "reason": f"AddMarker raised: {exc}"})
             continue
         if ok:
+            taken.add(marker_frame)
             placed_records.append({"commentId": cid, "frame": marker_frame})
         else:
             skipped.append({"commentId": cid, "frame": marker_frame,

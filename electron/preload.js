@@ -213,6 +213,14 @@ contextBridge.exposeInMainWorld('lposAPI', {
 // Cut-through (beta): drives the editpanel/cut_through/ pipeline (main: workers/cut_through.js).
 contextBridge.exposeInMainWorld('cutThroughAPI', {
   getState: () => ipcRenderer.invoke('cut-through:state'),
+  // Edit page button: cut-through's markers off / on across the open Resolve project.
+  markersState: () => ipcRenderer.invoke('ct-markers:state'),
+  setMarkersHidden: (hidden) => ipcRenderer.invoke('ct-markers:set-hidden', Boolean(hidden)),
+  onMarkersProgress: (callback) => {
+    const handler = (_e, p) => callback(p);
+    ipcRenderer.on('ct-markers:progress', handler);
+    return () => ipcRenderer.removeListener('ct-markers:progress', handler);
+  },
   listMulticams: () => ipcRenderer.invoke('cut-through:list-multicams'),
   select: (payload) => ipcRenderer.invoke('cut-through:select', payload),
   queueAdd: (mcs) => ipcRenderer.invoke('cut-through:queue-add', { mcs }),

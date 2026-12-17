@@ -858,7 +858,7 @@ class TL:
         s.m, s.its = {}, [It(0, 300), It(300, 320), It(320, 500)]
         s.its[0].grp = s.its[1].grp = [s.its[0], s.its[1]]   # two linked clips, one not (like A1 vs the mics)
     def GetStartFrame(s): return 1000
-    def AddMarker(s, f, c, n, note, d): s.m[f] = c; return True
+    def AddMarker(s, f, c, n, note, d, tag=''): s.m[f] = c; return True
     def GetTrackCount(s, kind): return 1 if kind == "audio" else 0
     def GetItemListInTrack(s, kind, k): return s.its
 class LinkTL(TL):

@@ -77,6 +77,7 @@ const COMMAND_OWNER = Object.freeze({
   ct_marker_spans: WORKERS.resolve,
   ct_read_timeline: WORKERS.resolve,   // Cut-through Check and Compare: read a built rough cut
   ct_set_markers: WORKERS.resolve,     // Cut-through Check: replace its markers
+  ct_marker_visibility: WORKERS.resolve, // Hide / show cut-through markers, one timeline per call
   ct_render_audio: WORKERS.resolve,    // Cut-through Score: audio-only renders of timelines
   // /editing project rings (2026-11-21): a background read of timelines, flags and multicams
   project_status_refresh: WORKERS.resolve,
@@ -172,6 +173,7 @@ const COMMAND_SCHEMAS = Object.freeze({
   ct_marker_spans: { required: ['name'], types: { name: 'string' } },
   ct_read_timeline: { required: ['name'], types: { name: 'string' } },
   ct_set_markers: { required: ['name', 'markers'], types: { name: 'string' } },
+  ct_marker_visibility: { required: ['action', 'dir'], types: { action: 'string', dir: 'string', project_uid: 'string', index: 'number' } },
   ct_render_audio: { required: [], types: { action: 'string', target_dir: 'string' } },
   project_status_refresh: { required: [], types: { multicams: 'boolean' } },
   project_status_get: { required: [] },

@@ -152,6 +152,9 @@ def finish(project: Any, tl: Any) -> str:
     return "; ".join(out)
 
 
+MARKER_TAG = "cut-through"          # how EditPanel knows them when it hides / shows them
+
+
 def review(tl: Any, v: dict) -> str:
     """Review markers (red = check, yellow = worth a look) and the quieter backchannels' 2-frame
     crossfades at both ends (Jordan's treatment of a "yeah" stepping on the talker)."""
@@ -159,7 +162,7 @@ def review(tl: Any, v: dict) -> str:
     marks = v.get("markers") or []
     placed = {"Red": 0, "Yellow": 0}
     for m in marks:
-        ok = _safe(lambda: tl.AddMarker(int(m["frame"]), m["color"], m["name"][:60], m["note"][:500], 1))
+        ok = _safe(lambda: tl.AddMarker(int(m["frame"]), m["color"], m["name"][:60], m["note"][:500], 1, MARKER_TAG))
         if ok:
             placed[m["color"]] = placed.get(m["color"], 0) + 1
     out = [f"markers {sum(placed.values())}/{len(marks)} (red {placed['Red']}, yellow {placed['Yellow']})"] if marks else []

@@ -819,6 +819,39 @@ function App() {
     if (d.jobId) openJobsTo('comments', d.jobId);
   }, [appendLog, project, openJobsTo, showToast]);
 
+  // Cut-through's markers off / on across the open project (they share the timeline with comments).
+  const [ctMarkers, setCtMarkers] = React.useState({ hidden: false, running: null });
+  const loadCtMarkers = React.useCallback(async () => {
+    const res = await window.cutThroughAPI?.markersState?.().catch(() => null);
+    if (res?.ok) setCtMarkers({ hidden: res.data.hidden, running: res.data.running });
+  }, []);
+  React.useEffect(() => {
+    if (connected && project) loadCtMarkers();
+    else setCtMarkers({ hidden: false, running: null });
+  }, [connected, project, loadCtMarkers]);
+  React.useEffect(() => window.cutThroughAPI?.onMarkersProgress?.((running) => {
+    setCtMarkers((prev) => ({ ...prev, running }));
+  }), []);
+  const handleToggleCtMarkers = React.useCallback(async () => {
+    const hide = !ctMarkers.hidden;
+    const res = await window.cutThroughAPI.setMarkersHidden(hide).catch((err) => ({ ok: false, error: err?.message }));
+    await loadCtMarkers();
+    if (!res?.ok) {
+      appendLog(`Cut-through markers: ${res?.error || 'unknown error'}`);
+      showToast(`Couldn’t ${hide ? 'hide' : 'show'} every marker.`, { tone: 'error', detail: 'Details are in the Console.' });
+      return;
+    }
+    const d = res.data;
+    const n = hide ? d.hidden : d.shown;
+    const detail = [
+      d.dropped ? `${d.dropped} left out: their footage was cut.` : '',
+      d.failed ? `${d.failed} couldn’t be ${hide ? 'hidden' : 'put back'}.` : ''
+    ].filter(Boolean).join(' ') || null;
+    showToast(n || detail
+      ? `${n} cut-through marker${n === 1 ? '' : 's'} ${hide ? 'hidden' : 'shown'}`
+      : 'No cut-through markers in this project.', { tone: d.failed ? 'warning' : n ? 'success' : undefined, detail, duration: 6000 });
+  }, [ctMarkers.hidden, loadCtMarkers, appendLog, showToast]);
+
   const handleSpellcheck = React.useCallback(() => {
     if (!window.leaderpassAPI) {
       appendLog('Leaderpass API not available; cannot run spellcheck');
@@ -955,13 +988,24 @@ function App() {
           // Phase 5c.4 (2026-06-02): LPOS comments → Resolve markers.
           // Matches the current Resolve project to its LPOS counterpart by
           // name, then fans across every editpanel-uploaded timeline,
-          // placing Red markers for unresolved comments and removing
+          // placing Blue markers for unresolved comments and removing
           // markers whose comments are now resolved upstream.
           key: 'pull-comments',
           label: 'Pull comments',
           description: 'Add review comments as markers.',
           actionLabel: 'Pull',
           onClick: handlePullComments,
+          requiresResolve: true
+        },
+        {
+          key: 'ct-markers',
+          label: 'Cut-through markers',
+          description: ctMarkers.hidden ? 'Hidden in this project.' : 'Hide them to see only comments.',
+          actionLabel: ctMarkers.running
+            ? `${ctMarkers.running.action === 'hide' ? 'Hiding' : 'Showing'}${ctMarkers.running.total ? ` ${ctMarkers.running.done}/${ctMarkers.running.total}` : '…'}`
+            : ctMarkers.hidden ? 'Show' : 'Hide',
+          onClick: handleToggleCtMarkers,
+          busy: Boolean(ctMarkers.running),
           requiresResolve: true
         },
         {
@@ -1021,7 +1065,7 @@ function App() {
         }
       ]
     }
-  }), [handleLPBaseExport, handleNewProjectBins, handleSpellcheck, handlePullComments]);
+  }), [handleLPBaseExport, handleNewProjectBins, handleSpellcheck, handlePullComments, handleToggleCtMarkers, ctMarkers]);
 
   // Cut-through runs in the main process, so the Jobs pill can follow it from any page.
   React.useEffect(() => {
@@ -1287,7 +1331,7 @@ function App() {
         <main className="app-content">
           <div className="task-grid">
             {currentWorkspace.tasks.map((task) => {
-              const disabled = (task.requiresResolve && !connected) || task.comingSoon;
+              const disabled = (task.requiresResolve && !connected) || task.comingSoon || task.busy;
               return (
                 <article
                   key={task.key}

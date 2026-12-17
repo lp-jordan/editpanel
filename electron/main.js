@@ -3858,6 +3858,22 @@ app.whenReady().then(() => {
 
   // lpos:b2-sync-* IPC handlers removed 2026-05-27 — see LPOS /settings/storage.
 
+  // Edit page: hide / show cut-through's markers, so review comments stand out.
+  const markerVisibility = require('./workers/marker_visibility').createMarkerVisibility({
+    send: (payload) => sendWorkerRequest(payload, WORKERS.resolve),
+    dir: path.join(app.getPath('userData'), 'hidden-markers'),
+    onProgress: (p) => BrowserWindow.getAllWindows().forEach((w) => w.webContents.send('ct-markers:progress', p)),
+  });
+  const markerCall = (fn) => async (_e, arg) => {
+    try {
+      return { ok: true, data: await fn(arg) };
+    } catch (err) {
+      return { ok: false, error: err?.error?.message || err?.message || String(err?.error || err) };
+    }
+  };
+  ipcMain.handle('ct-markers:state', markerCall(() => markerVisibility.state()));
+  ipcMain.handle('ct-markers:set-hidden', markerCall((hidden) => markerVisibility.set(Boolean(hidden))));
+
   // --- Cut-through (beta) IPC ---
   // Every call returns { ok, data: snapshot } or { ok: false, error }; live
   // state is pushed on 'cut-through:update'. Long steps resolve when done.
