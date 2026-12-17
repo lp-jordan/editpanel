@@ -37,6 +37,7 @@ class Hold extends Error {}
 const QUIET_MIN = 10;               // the folder must hold still this long before Prep (ingest done)
 const VIDEO_EXTS = new Set(['.mxf', '.mp4', '.mov']);
 const AUDIO_EXTS = new Set(['.wav', '.bwf']);
+const RECORDING_EXTS = new Set(['.wav', '.bwf', '.mp3', '.m4a', '.aac', '.aif', '.aiff', '.flac', '.mp4', '.mov', '.m4v', '.mkv', '.mxf']);   // a webinar's
 const AUDIO_DIR_RE = /^(?:audio|CQ-?MT\s*\d+)$/i;   // AUDIO/…, or the mixer's take folders on their own
 const CAM_RE = /CAM\s*0*(\d+)/i;
 const LETTER_RE = /^([A-D])\s*[-_ ]?\s*CAM$/i;                    // "A CAM" → Camera 1
@@ -96,7 +97,7 @@ function ownShoots(folder) {
 /** What's in a shoot folder: camera cards (A–D CAM or CAM n), the ATEM's recording (inputs), mixer
  *  takes and channels, total size + newest change, and copies still in progress. */
 function scanFolder(folder) {
-  const out = { folder, cameras: {}, atem: {}, takes: 0, channels: [], bytes: 0, newest: 0, files: 0, copying: 0 };
+  const out = { folder, cameras: {}, atem: {}, takes: 0, channels: [], bytes: 0, newest: 0, files: 0, copying: 0, recordings: [] };
   const own = ownShoots(folder);
   out.leftOut = own.map((d) => path.relative(folder, d));
   const chans = new Set();
@@ -104,6 +105,7 @@ function scanFolder(folder) {
     if (depth > 8) return;
     let ents = [];
     try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
+    if (ents.some((e) => /^day_.+\.json$/.test(e.name))) return;      // a run's own folder: its sound copies aren't footage
     let wavHere = false;
     for (const e of ents) {
       if (e.name.startsWith('.')) continue;
@@ -121,6 +123,7 @@ function scanFolder(folder) {
       out.newest = Math.max(out.newest, st.mtimeMs);
       if (TEMP_RE.test(e.name)) { out.copying += 1; continue; }
       out.files += 1;
+      if (RECORDING_EXTS.has(ext)) out.recordings.push({ path: p, name: path.relative(folder, p), bytes: st.size });
       const atem = VIDEO_EXTS.has(ext) ? ATEM_FILE_RE.exec(e.name) : null;
       if (atem) {
         out.atem[atem[1]] = (out.atem[atem[1]] || 0) + 1;
@@ -135,6 +138,7 @@ function scanFolder(folder) {
     if (wavHere) out.takes += 1;
   };
   walk(folder, null, false, 0);
+  out.recordings.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   out.channels = [...chans].sort((a, b) => a - b);
   return out;
 }
@@ -331,7 +335,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
     const lost = files.find((f) => !fs.existsSync(f));
     if (lost) throw new Error(`Recording not found: ${lost}`);
     if (webinar && webinar.script) narrationLib.readManuscript(String(webinar.script));   // a PDF or an unreadable file stops here, not overnight
-    const dir = webinar ? path.dirname(files[0]) : String(folder || '').trim();
+    const dir = String(folder || '').trim();
     if (!dir || !fs.existsSync(dir)) throw new Error('Pick the shoot folder');
     if (!project) throw new Error('Open a Resolve project first');   // only for the run folder: Build decides where it goes
     if (!eng.hasRunFolder(project)) throw new Error(`Choose a run folder for ${project} first`);

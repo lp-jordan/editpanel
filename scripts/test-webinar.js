@@ -149,12 +149,18 @@ json.dump({"label": label, "multicam": label, "fps": day["fps"], "frame_sec": da
   c.onProject('P');
   await sleep(30);
 
+  // the folder's recordings, in order, without an earlier run's own files
+  fs.mkdirSync(path.join(src, 'runs', 'Old', 'SOUND'), { recursive: true });
+  fs.writeFileSync(path.join(src, 'runs', 'Old', 'day_Old.json'), '{}');
+  fs.writeFileSync(path.join(src, 'runs', 'Old', 'SOUND', '1 Ben.wav'), 'x');
+  const sc = c.scanFolder({ folder: src });
+  assert.deepStrictEqual([sc.recordings.map((r) => r.path), sc.files], [[one, two], 2]);
   const pdf = path.join(src, 'script.pdf');
   fs.writeFileSync(pdf, 'x');
-  assert.throws(() => c.headlessAdd({ webinar: { files: [] }, label: 'X', project: 'P' }), /Pick the recording/);
-  assert.throws(() => c.headlessAdd({ webinar: { files: [path.join(src, 'no.wav')] }, label: 'X', project: 'P' }), /not found/);
-  assert.throws(() => c.headlessAdd({ webinar: { files: [one], script: pdf }, label: 'X', project: 'P' }), /PDF|Word/i);
-  c.headlessAdd({ webinar: { files: [one, two] }, label: 'Ben', project: 'P', direction: 'Keep the questions' });
+  assert.throws(() => c.headlessAdd({ folder: src, webinar: { files: [] }, label: 'X', project: 'P' }), /Pick the recording/);
+  assert.throws(() => c.headlessAdd({ folder: src, webinar: { files: [path.join(src, 'no.wav')] }, label: 'X', project: 'P' }), /not found/);
+  assert.throws(() => c.headlessAdd({ folder: src, webinar: { files: [one], script: pdf }, label: 'X', project: 'P' }), /PDF|Word/i);
+  c.headlessAdd({ folder: src, webinar: { files: [one, two] }, label: 'Ben', project: 'P', direction: 'Keep the questions' });
   c.headlessRun();
   await c.headlessWhenIdle();
   assert.strictEqual(it().status, 'ready', it().error);
@@ -195,7 +201,7 @@ json.dump({"label": label, "multicam": label, "fps": day["fps"], "frame_sec": da
   const wordsAt = fs.readFileSync(path.join(run, 'words_Ben.json'), 'utf8');
   const script = path.join(src, 'script.md');
   fs.writeFileSync(script, 'Chapter 1\nHeat makes the concrete strong.\n\nChapter 2\nSteam keeps it wet. Ask away now.\n');
-  c.headlessAdd({ webinar: { files: [one, two], script }, label: 'Scripted', project: 'P' });
+  c.headlessAdd({ folder: src, webinar: { files: [one, two], script }, label: 'Scripted', project: 'P' });
   c.headlessRun({ label: 'Scripted' });
   await c.headlessWhenIdle();
   assert.strictEqual(it('Scripted').status, 'ready', it('Scripted').error);

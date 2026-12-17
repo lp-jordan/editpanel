@@ -16,7 +16,7 @@ Build / republish on LP1: `node scripts/build-transcription-pack.mjs` — locks 
 committed lock), fetches the same Python from NuGet, installs, downloads the models, self-tests
 online and offline, writes the tar to the NAS, then `pack.json` last. Needs an NVIDIA GPU to run fast.
 
-**Webinar in the background (1.2.272).** New cut-through → A webinar recording: `prepare_recording.py` reads the files
+**Webinar in the background (1.2.272).** New cut-through → the folder → What to make → Webinar, then tick the recording's files: `prepare_recording.py` reads the files
 themselves (a WAV as it is; a video or MP3/M4A gets a WAV in `<run folder>/SOUND`, which Resolve uses, so don't delete it) and
 writes the narration day file with `"recording": true`. Then Transcribe, slides said out loud (or a script's chapters), and
 Plan as one batch, all without Resolve. `build_narration.py` imports the files into `FOOTAGE/<name>` and moves the cuts to the

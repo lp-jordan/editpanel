@@ -3910,12 +3910,7 @@ app.whenReady().then(() => {
   ipcMain.handle('cut-through:headless-build-all', ctCall((a) => cutThrough.headlessBuildAll(a)));
   ipcMain.handle('cut-through:headless-approve', ctCall((a) => cutThrough.headlessApprove(a)));
   ipcMain.handle('cut-through:headless-stop', ctCall(() => cutThrough.headlessStop()));
-  // New cut-through, a webinar: its recording (one or more files), and its script
-  ipcMain.handle('cut-through:pick-recording', ctCall(async () => {
-    const res = await dialog.showOpenDialog({ title: 'Webinar recording', properties: ['openFile', 'multiSelections'],
-      filters: [{ name: 'Audio or video', extensions: ['wav', 'bwf', 'mp3', 'm4a', 'aac', 'aif', 'aiff', 'flac', 'mp4', 'mov', 'm4v', 'mkv', 'mxf'] }] });
-    return res.canceled ? [] : res.filePaths;
-  }));
+  // New cut-through, a webinar: its script
   ipcMain.handle('cut-through:pick-script', ctCall(async () => {
     const res = await dialog.showOpenDialog({ title: 'Script', properties: ['openFile'], filters: [{ name: 'Script', extensions: ['docx', 'txt', 'md'] }] });
     return res.canceled ? null : res.filePaths[0];
