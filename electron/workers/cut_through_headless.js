@@ -52,10 +52,51 @@ function mtime(p) {
   try { return fs.statSync(p).mtimeMs; } catch (_) { return null; }
 }
 
+/** Subfolders (full paths) that are shoots of their own, left out as Prep does (prepare_folder.own_shoots): a
+ *  "DAY 2" with its own camera clips and AUDIO inside day 1's folder, when the rest is a shoot without it. */
+function ownShoots(folder) {
+  const cams = [];                               // each clip's and take file's parent folders, outermost first
+  const takes = [];
+  const walk = (dir, parents, cam, inAudio, depth) => {
+    if (depth > 8) return;
+    let ents = [];
+    try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
+    for (const e of ents) {
+      if (e.name.startsWith('.')) continue;
+      if (e.isDirectory()) {
+        if (e.name.toLowerCase() === 'cutthrough') continue;
+        const p = path.join(dir, e.name);
+        const c = folderCam(e.name) != null;
+        const a = AUDIO_DIR_RE.test(e.name);
+        walk(p, cam || inAudio || c || a ? parents : [...parents, p], cam || c, inAudio || a, depth + 1);
+        continue;
+      }
+      const ext = path.extname(e.name).toLowerCase();
+      if (TEMP_RE.test(e.name)) continue;
+      if (inAudio) { if (AUDIO_EXTS.has(ext)) takes.push(parents); }
+      else if (VIDEO_EXTS.has(ext) && (cam || ATEM_FILE_RE.test(e.name))) cams.push(parents);
+    }
+  };
+  walk(folder, [], false, false, 0);
+  const inTakes = new Set(takes.flat());
+  const both = [...new Set(cams.flat())].filter((d) => inTakes.has(d))
+    .sort((a, b) => a.split(path.sep).length - b.split(path.sep).length || (a < b ? -1 : 1));
+  const out = [];
+  for (const d of both) {
+    if (out.some((o) => d.startsWith(o + path.sep))) continue;
+    const others = both.filter((x) => !d.startsWith(x + path.sep));            // d, and its neighbours like it
+    const rest = (list) => list.some((ps) => !ps.some((x) => others.includes(x)));
+    if (rest(cams) && rest(takes)) out.push(d);
+  }
+  return out;
+}
+
 /** What's in a shoot folder: camera cards (A–D CAM or CAM n), the ATEM's recording (inputs), mixer
  *  takes and channels, total size + newest change, and copies still in progress. */
 function scanFolder(folder) {
   const out = { folder, cameras: {}, atem: {}, takes: 0, channels: [], bytes: 0, newest: 0, files: 0, copying: 0 };
+  const own = ownShoots(folder);
+  out.leftOut = own.map((d) => path.relative(folder, d));
   const chans = new Set();
   const walk = (dir, cam, inAudio, depth) => {
     if (depth > 8) return;
@@ -66,7 +107,7 @@ function scanFolder(folder) {
       if (e.name.startsWith('.')) continue;
       const p = path.join(dir, e.name);
       if (e.isDirectory()) {
-        if (e.name.toLowerCase() === 'cutthrough') continue;
+        if (e.name.toLowerCase() === 'cutthrough' || own.includes(p)) continue;
         const n = folderCam(e.name);
         walk(p, n != null ? n : cam, inAudio || AUDIO_DIR_RE.test(e.name), depth + 1);
         continue;
@@ -178,6 +219,7 @@ const pctl = (sorted, q) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.
  * Same live rule as Prep (prepare_folder.live_tracks): p90 above −50 dBFS and 10 dB of movement.
  */
 function probeTakes(folder, { ltcChannel = 7, speakerTracks = [4, 5, 6] } = {}) {
+  const own = ownShoots(folder);
   const takes = new Map();                       // take folder → { channel: file }
   const walk = (dir, inAudio, depth) => {
     if (depth > 8) return;
@@ -187,7 +229,7 @@ function probeTakes(folder, { ltcChannel = 7, speakerTracks = [4, 5, 6] } = {}) 
       if (e.name.startsWith('.')) continue;
       const p = path.join(dir, e.name);
       if (e.isDirectory()) {
-        if (e.name.toLowerCase() !== 'cutthrough') walk(p, inAudio || AUDIO_DIR_RE.test(e.name), depth + 1);
+        if (e.name.toLowerCase() !== 'cutthrough' && !own.includes(p)) walk(p, inAudio || AUDIO_DIR_RE.test(e.name), depth + 1);
         continue;
       }
       if (!inAudio || !AUDIO_EXTS.has(path.extname(e.name).toLowerCase()) || TEMP_RE.test(e.name)) continue;

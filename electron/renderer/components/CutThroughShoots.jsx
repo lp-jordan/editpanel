@@ -452,6 +452,7 @@ function CtNewShoot({ project, runFolder, onChooseRunFolder, onAdd, onBack, onMu
     ['Slate', scan.cameras[6] || atem.includes(6) ? 'ATEM Camera 6' : 'No Camera 6 · LPOS slate log only', scan.cameras[6] || atem.includes(6) ? 'Found' : 'Missing',
       scan.cameras[6] || atem.includes(6) ? 'ok' : 'warn'],
     ['Mixer', mixerLine, scan.takes ? 'Found' : 'None', scan.takes ? 'ok' : 'warn'],
+    ...(scan.leftOut || []).map((d) => [d, 'A separate shoot', 'Left out', 'info']),
     ...(scan.copying ? [['Copying', `${scan.copying} file${scan.copying === 1 ? '' : 's'} still copying`, 'Wait', 'warn']] : [])
   ] : [];
   // speaker rows → the run's roles: mixer channel → the camera on that person

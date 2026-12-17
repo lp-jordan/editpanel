@@ -17,6 +17,8 @@ Folder layout (any depth under FOLDER):
                      no card, where it has a picture; the rest are listed
                      in the day file ("atem") for the picture check. With no cards, the ATEM inputs are
                      the cameras.
+  A subfolder with its own camera clips and its own AUDIO (a "DAY 2" put inside day 1's folder) is a separate
+                     shoot and is left out, as long as the rest of the folder is a shoot without it.
   Copies still in progress (".ingesting"), hidden files and empty files are skipped.
   …/AUDIO/<take>/…   the mixer's takes (Allen & Heath CQ: one mono WAV per channel, e.g.
                      CQ-MT030/01MIC1.WAV; the channel is the name's leading number). One
@@ -221,6 +223,27 @@ def find_takes(folder: str) -> List[dict]:
     return takes
 
 
+def own_shoots(folder: str, cams: List[str], takes: List[str]) -> List[str]:
+    """Subfolders (relative) that are shoots of their own, as scanFolder in cut_through_headless.js: they hold
+    camera clips and mixer takes, and the folder without them still has both. FOLDER/DAY 1 + FOLDER/DAY 2 → none."""
+    def parents(p):
+        parts = os.path.relpath(p, folder).split(os.sep)[:-1]
+        for i, part in enumerate(parts):
+            if AUDIO_DIR_RE.match(part) or folder_cam(part) is not None:
+                return
+            yield os.sep.join(parts[:i + 1])
+    inside = lambda p, d: os.path.relpath(p, folder).startswith(d + os.sep)
+    both = {d for c in cams for d in parents(c)} & {d for t in takes for d in parents(t)}
+    out: List[str] = []
+    for d in sorted(both, key=lambda d: (d.count(os.sep), d)):     # the outermost first
+        if any(d.startswith(o + os.sep) for o in out):
+            continue
+        others = [x for x in both if not d.startswith(x + os.sep)]          # d, and its neighbours like it
+        if all(any(not any(inside(p, x) for x in others) for p in ps) for ps in (cams, takes)):
+            out.append(d)
+    return out
+
+
 def quick_ltc(path: str, idx: int, fd: Fraction) -> Optional[dict]:
     """10 s of one channel, a third of the way in: LTC there? → the take's rough time span in
     frames {start, end} (exact enough to tell whether it's during the cameras), else None."""
@@ -303,6 +326,11 @@ class Redo:
             self.known[clip_key(c["path"])] = {"in_f": _c.tc_to_frames(c["start_tc"], names_fps), "tc_fixed": bool(c.get("file_tc")),
                                                "cam": c.get("card_cam") or _c.cam_no(c["angle"]),
                                                "frames": int(round((c["to_sec"] - c["from_sec"]) / float(self.fd)))}
+
+    def used(self, rel: str) -> bool:
+        """Was this clip (path in the shoot folder) in the first run?"""
+        rel = "/" + re.sub(r"[\\/]+", "/", rel).lower()
+        return any(re.sub(r"[\\/]+", "/", c["path"]).lower().endswith(rel) for c in self.day["picture_clips"])
 
     def covers(self, a: float, b: float) -> bool:
         need = REDO_MIN_SEC / float(self.fd)
@@ -701,7 +729,15 @@ def build_day(st: Dict[str, str]) -> dict:
 
     phase("Reading the camera clips")
     notes: List[str] = []
-    found = find_cameras(folder)
+    found, takes = find_cameras(folder), find_takes(folder)
+    own = own_shoots(folder, [c["path"] for c in found], [t["dir"] for t in takes])
+    if redo:                                            # a first run that used them keeps them
+        own = [d for d in own if not any(redo.used(os.path.relpath(c["path"], folder)) for c in found
+                                         if os.path.relpath(c["path"], folder).startswith(d + os.sep))]
+    if own:
+        ours = lambda p: not any(os.path.relpath(p, folder).startswith(d + os.sep) for d in own)
+        found, takes = [c for c in found if ours(c["path"])], [t for t in takes if ours(t["dir"])]
+        notes += [f"{d}: its own cameras and audio, so a separate shoot: left out" for d in own]
     if redo:
         found = [c for c in found if redo.maybe(c)]
     left_out = sorted({c["cam"] for c in found if c["cam"] not in CAMERAS})
@@ -775,7 +811,6 @@ def build_day(st: Dict[str, str]) -> dict:
     solo_tracks = [int(x) for x in re.findall(r"\d+", st.get("SOLO_TRACKS") or "1,2")]
     card_angles = sorted({f"Camera {c['cam']}" for c in clips})
     solo_cam = st.get("SOLO_CAMERA") or ("Camera 1" if "Camera 1" in card_angles else card_angles[0])
-    takes = find_takes(folder)
     if takes and roles:
         bad = [a for a in roles.values() if a not in card_angles]
         if bad:

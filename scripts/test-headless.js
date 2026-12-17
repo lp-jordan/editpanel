@@ -4,7 +4,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { createHeadless, scanFolder } = require('../electron/workers/cut_through_headless');
+const { createHeadless, scanFolder, probeTakes } = require('../electron/workers/cut_through_headless');
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'ct-headless-'));
 const shoot = path.join(TMP, 'Session');
@@ -50,6 +50,28 @@ for (const [rel, bytes] of [['CAM 1/A001.MXF', 10], ['CAM 2/B001.MP4', 10], ['CA
   assert.strictEqual(rs.copying, 1);
   assert.strictEqual(rs.files, 4);
   console.log('✓ scan: letter folders, the ATEM recording, copies in progress');
+
+  // ── a later day's shoot inside this one's folder is left out (Jason Huggins, 2026-12-17) ──
+  const put = (root, rels) => rels.forEach((rel) => {
+    fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });
+    fs.writeFileSync(path.join(root, rel), Buffer.alloc(4));
+  });
+  const day = ['4K/A CAM/A1.MXF', 'Sess/CAM 3/Sess CAM 3 01.mp4', 'AUDIO/CQ-MT001/01MIC1.WAV'];
+  const two = path.join(TMP, 'two-days');
+  put(two, day);
+  put(path.join(two, 'DAY 2'), [...day, '4K/B CAM/B1.MXF', 'AUDIO/CQ-MT002/02MIC2.WAV']);
+  const ts = scanFolder(two);
+  assert.deepStrictEqual([ts.leftOut, ts.cameras, ts.atem, ts.takes, ts.files], [['DAY 2'], { 1: 1 }, { 3: 1 }, 1, 3]);
+  assert.strictEqual(probeTakes(two).takes.length, 1);
+  assert.deepStrictEqual(scanFolder(path.join(two, 'DAY 2')).cameras, { 1: 1, 2: 1 });
+  const side = path.join(TMP, 'side-by-side');
+  put(path.join(side, 'DAY 1'), day);
+  put(path.join(side, 'DAY 2'), day);
+  assert.deepStrictEqual([scanFolder(side).leftOut, scanFolder(side).takes], [[], 2]);
+  const split = path.join(TMP, 'split');                       // cards and audio in one subfolder, the ATEM beside it
+  put(split, ['Sess/CAM 6/Sess CAM 6 01.mp4', 'Cards/A CAM/A1.MXF', 'Cards/AUDIO/CQ-MT001/01MIC1.WAV']);
+  assert.deepStrictEqual(scanFolder(split).leftOut, []);
+  console.log('✓ scan: a subfolder that is a shoot of its own is left out, two days side by side are not');
 
   // ── a run through every phase, with a stand-in engine ──
   let prefs = { cutThrough: { runFolders: { ProjA: TMP } } };

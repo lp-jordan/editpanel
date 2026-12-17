@@ -416,6 +416,24 @@ with tempfile.TemporaryDirectory() as d:
         check(f"fill: Redo of {name} gets Camera 3", set(n2) == {"a2.mov", "b2.mov", "d2.mov", "Sess CAM 3 02.mp4", "Sess CAM 6 02.mp4"}
               and n2["Sess CAM 3 02.mp4"]["start_tc"] == "10:02:00:00", (sorted(n2), d2["notes"]))
         check(f"fill: Redo of {name}: pictures read again only when needed", ("Reading the ATEM's picture" in log) == ("before" in name), log[-600:])
+    # the next day's shoot put inside this folder (Jason Huggins "DAY 2"): its B CAM isn't this shoot's Camera 3
+    day2 = os.path.join(shoot, "DAY 2")
+    for cam in ("A CAM", "B CAM", "C CAM"):
+        frames_clip(os.path.join(day2, "4K", cam, "z1.mov"), scene(7, n), "10:02:00:00")
+    for dd in (shoot, day2):
+        os.makedirs(os.path.join(dd, "AUDIO", "CQ-MT001"))
+        shutil.copy(w, os.path.join(dd, "AUDIO", "CQ-MT001", "01MIC1.WAV"))
+    d2, n2, log = prep("F2", f"REDO={redo}")
+    check("day 2 inside: Redo still gets Camera 3 from the ATEM", set(n2) == {"a2.mov", "b2.mov", "d2.mov", "Sess CAM 3 02.mp4", "Sess CAM 6 02.mp4"},
+          (sorted(n2), d2["notes"]))
+    check("day 2 inside: said in the notes", any(x.startswith("DAY 2: ") for x in d2["notes"]), d2["notes"])
+    used = json.load(open(redo))
+    used["day"]["picture_clips"].append({**used["day"]["picture_clips"][0], "path": "X:\\s\\DAY 2\\4K\\A CAM\\z1.mov"})
+    json.dump(used, open(redo, "w"))
+    d2, _, log = prep("F2", f"REDO={redo}")
+    check("day 2 inside: kept when the first run used it", not any(x.startswith("DAY 2: ") for x in d2["notes"]), d2["notes"])
+    shutil.rmtree(day2)
+    shutil.rmtree(os.path.join(shoot, "AUDIO"))
     # a card that can't be told apart from the missing camera: the ATEM's isn't used, and Prep says so
     frames_clip(os.path.join(shoot, "4K", "D CAM", "d2.mov"), scene(999, n), "10:02:00:00")
     day, now, log = prep("F3")
