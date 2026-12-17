@@ -13,11 +13,16 @@ Each timeline is named "<chapter> (cut-through)" and made in SEQ_BIN. The sessio
 touched. Report: cut_through_<LABEL>.txt in OUT_DIR.
 
 Run line (EditPanel's Resolve worker sets these):
-    LABEL, OUT_DIR, DAY_FILE, PLAN_FILES=[[plan.json, name], ...], SEQ_BIN (optional)
+    LABEL, OUT_DIR, DAY_FILE, PLAN_FILES=[[plan.json, name], ...], SEQ_BIN (optional),
+    FOOTAGE_BIN (optional: where a webinar's files are imported, in a bin named LABEL)
+
+A webinar from a background run (day["recording"], prepare_recording.py) was prepped without Resolve: its files
+are imported first, and its cuts, counted at the day file's frame rate, are moved to the project's.
 """
 import json
 import os
 import re
+from fractions import Fraction
 from typing import Any, Dict, List
 
 
@@ -39,6 +44,7 @@ OUT_DIR = globals().get("OUT_DIR") or os.path.expanduser("~/Desktop")
 DAY_FILE = globals().get("DAY_FILE") or os.path.join(OUT_DIR, f"day_{LABEL}.json")
 PLAN_FILES = globals().get("PLAN_FILES") or []
 SEQ_BIN = globals().get("SEQ_BIN")
+FOOTAGE_BIN = globals().get("FOOTAGE_BIN") or "FOOTAGE"
 CROSSFADE = {"type": "Cross Fade 0 dB", "category": "audio", "position": "end", "alignment": "center", "duration": 2}
 FADE_FRAMES = 8
 TAG = "cut-through"
@@ -80,13 +86,49 @@ def media_by_path(root: Any) -> Dict[str, Any]:
     return out
 
 
+def import_files(mp: Any, media: Dict[str, Any], paths: List[str]) -> None:
+    """The recording's files that aren't in the media pool yet, into FOOTAGE_BIN/<label>."""
+    need = [p for p in dict.fromkeys(paths) if norm(p) not in media]
+    if not need:
+        return
+    gone = [p for p in need if not os.path.isfile(p)]
+    if gone:
+        raise RuntimeError(f"Recording not found: {', '.join(gone)}")
+    phase("Importing the recording")
+    was = _safe(lambda: mp.GetCurrentFolder())
+    at = _c.bins_home(mp.GetRootFolder())
+    for name in [*(x.strip() for x in FOOTAGE_BIN.split("/") if x.strip()), LABEL]:
+        sub = next((f for f in _safe(lambda: at.GetSubFolderList(), []) or [] if _safe(lambda: f.GetName()) == name), None)
+        at = sub or mp.AddSubFolder(at, name)
+        if not at:
+            raise RuntimeError(f"Couldn't make the bin {name!r}")
+    mp.SetCurrentFolder(at)
+    for p in need:
+        got = mp.ImportMedia([p]) or []
+        if not got:
+            raise RuntimeError(f"Resolve didn't import {os.path.basename(p)}")
+        media[norm(p)] = got[0]
+    if was:
+        mp.SetCurrentFolder(was)
+    say(f"   {len(need)} file(s) imported into {FOOTAGE_BIN}/{LABEL}")
+
+
+def project_clock(project: Any, day: dict) -> Fraction:
+    """Seconds per frame of the timelines Build makes. A webinar's plans are counted at the day file's rate."""
+    fd = Fraction(*day["frame_sec"])
+    if not day.get("recording"):
+        return fd
+    rate = re.match(r"[\d.]+", str(_safe(lambda: project.GetSetting("timelineFrameRate"), "") or ""))
+    return _c.frame_fraction(float(rate.group(0))) if rate else fd
+
+
 def pieces_for(kept: List[List[int]], clips: List[dict], fsec: float) -> List[dict]:
     """Kept frame ranges on the session clock → per-file pieces: [a, b) split at clip edges, with
     the file's own frames (frame − the file's 0:00 on the session clock)."""
     out = []
     for a, b in kept:
         for c in clips:
-            cf, ct = int(round(c["from_sec"] / fsec)), int(round(c["to_sec"] / fsec))
+            cf, ct = int(round(c["from_sec"] / fsec)), int(c["to_sec"] / fsec + 1e-4)   # never past the file's end
             x, y = max(a, cf), min(b, ct)
             if y <= x:
                 continue
@@ -126,9 +168,11 @@ def append(mp: Any, tl: Any, pieces: List[dict], media: Dict[str, Any], inclusiv
 
 def build_one(r: Any, project: Any, mp: Any, plan_path: str, name: str, day: dict, media: Dict[str, Any], seq: Any) -> str:
     plan = json.load(open(plan_path, encoding="utf-8"))
-    fsec = day["frame_sec"][0] / day["frame_sec"][1]
+    clock = project_clock(project, day)
+    fsec = float(clock)
+    ratio = Fraction(*day["frame_sec"]) / clock                      # plan frames → timeline frames
     talker = (plan.get("audio") or {}).get("angle") or next(iter(plan.get("mics") or {}), None)
-    kept = [list(map(int, k)) for k in (plan.get("mics") or {}).get(talker) or []]
+    kept = [[round(int(f) * ratio) for f in k] for k in (plan.get("mics") or {}).get(talker) or []]
     if not kept:
         raise RuntimeError(f"{name}: the plan keeps nothing")
     pieces = pieces_for(kept, day["mics"], fsec)
@@ -170,7 +214,7 @@ def build_one(r: Any, project: Any, mp: Any, plan_path: str, name: str, day: dic
     marks = (json.load(open(rf, encoding="utf-8")).get("markers") or []) if rf and os.path.isfile(rf) else []
     placed, taken = 0, set()
     for m in marks:
-        f = record_frame(int(m["frame"]), pieces)
+        f = record_frame(round(int(m["frame"]) * ratio), pieces)
         for nudge in range(4):
             if f + nudge in taken:
                 continue
@@ -199,7 +243,10 @@ def main() -> None:
         say(f"   no bin {SEQ_BIN!r}: the timelines go in the current bin")
     phase("Finding the session's files in the media pool")
     media = media_by_path(mp.GetRootFolder())
+    if day.get("recording"):
+        import_files(mp, media, [m["path"] for m in day["mics"]])
     built = failed = 0
+    lost: List[str] = []
     for plan_path, name in PLAN_FILES:
         try:
             say(build_one(r, project, mp, plan_path, str(name), day, media, seq))
@@ -207,9 +254,12 @@ def main() -> None:
         except Exception as exc:
             say(f"✗ {name}: {exc}")
             failed += 1
+            lost.append(str(name))
     say(f"Built {built} of {len(PLAN_FILES)} timeline(s)" + (f"; {failed} failed" if failed else ""))
     if not built:
         raise RuntimeError("Nothing was built")
+    if lost and day.get("recording"):
+        raise RuntimeError(f"{len(lost)} timeline(s) not built: {', '.join(lost)}")
 
 
 try:
@@ -222,5 +272,5 @@ finally:
             fh.write("\n".join(_lines) + "\n")
     except Exception as exc:
         print(f"(Couldn't save report: {exc})")
-    for _k in ("LABEL", "OUT_DIR", "DAY_FILE", "PLAN_FILES", "SEQ_BIN"):
+    for _k in ("LABEL", "OUT_DIR", "DAY_FILE", "PLAN_FILES", "SEQ_BIN", "FOOTAGE_BIN"):
         globals().pop(_k, None)

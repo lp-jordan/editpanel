@@ -15,9 +15,11 @@
  */
 const fs = require('fs');
 const path = require('path');
+const narrationLib = require('./cut_through_narration');
 
 const PHASES = ['wait', 'prep', 'transcribe', 'videos', 'plan'];
 const SYNC_PHASES = ['wait', 'prep'];   // Sync only: the editor cuts by hand, so nothing is transcribed or planned
+// a webinar (it.webinar = { files, script }) has every phase: 'videos' finds its slides, or the script's chapters
 const phasesOf = (it) => (it.syncOnly ? SYNC_PHASES : PHASES);
 const COST_LIMIT_USD = 6;           // a run's batch (one multicam) costing more waits for the editor's OK (Jordan 2026-12-14)
 const BATCH_ASK_MS = 60 * 1000;         // between steps: not more often than this
@@ -323,8 +325,13 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
 
   /** One run: a folder, its label, the project whose run folder its files are in, and Prep/Plan settings. */
   function add({ folder, label, project, roles = {}, ltcChannel = 7, shiftFrames = 0, delivery = '', direction = '', waitForIngest = true,
-    waitForCards = false, syncOnly = false } = {}) {
-    const dir = String(folder || '').trim();
+    waitForCards = false, syncOnly = false, webinar = null } = {}) {
+    const files = webinar ? (webinar.files || []).map((f) => String(f || '').trim()).filter(Boolean) : [];
+    if (webinar && !files.length) throw new Error('Pick the recording');
+    const lost = files.find((f) => !fs.existsSync(f));
+    if (lost) throw new Error(`Recording not found: ${lost}`);
+    if (webinar && webinar.script) narrationLib.readManuscript(String(webinar.script));   // a PDF or an unreadable file stops here, not overnight
+    const dir = webinar ? path.dirname(files[0]) : String(folder || '').trim();
     if (!dir || !fs.existsSync(dir)) throw new Error('Pick the shoot folder');
     if (!project) throw new Error('Open a Resolve project first');   // only for the run folder: Build decides where it goes
     if (!eng.hasRunFolder(project)) throw new Error(`Choose a run folder for ${project} first`);
@@ -340,7 +347,8 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
       waitForIngest: waitForIngest !== false,
       // started from card ingest (step 6): wait for that copy to finish, not for 10 quiet minutes
       waitForCards: Boolean(waitForCards),
-      ...(syncOnly ? { syncOnly: true } : {}),
+      ...(syncOnly && !webinar ? { syncOnly: true } : {}),
+      ...(webinar ? { webinar: { files, script: webinar.script ? String(webinar.script) : null } } : {}),
       status: 'queued', phase: null, done: {}, error: null, result: null, addedAt: now() };
     eng.saveHeadless(name, it);
     q.items.push(it);
@@ -356,6 +364,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
     if (!it) throw new Error('That shoot is gone from the list');
     if (holds(it.label, it.project)) throw new Error(`${it.label} is in the background run — wait for it, or stop the run`);
     if (it.syncOnly) throw new Error(`${it.label} is synced only: it has no videos to redo`);
+    if (it.webinar) throw new Error(`${it.label} is a webinar: start it over instead`);
     const dir = eng.runDirOf(it);
     const day = dir && readDay(path.join(dir, `day_${it.label}.json`));
     const found = dir && readDay(path.join(dir, `videos_${it.label}.json`));
@@ -613,7 +622,10 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
     current = { label: it.label, phase };
     changed();
     if (phase === 'wait') {
-      if (it.waitForCards) await waitCards(it);
+      if (it.webinar) {
+        const sizes = it.webinar.files.map((f) => { try { return fs.statSync(f).size; } catch (_) { throw new Error(`Recording not found: ${f}`); } });
+        it.result = { ...(it.result || {}), waiting: { files: sizes.length, gb: Math.round(sizes.reduce((a, b) => a + b, 0) / 1e8) / 10, quietFor: 0 } };
+      } else if (it.waitForCards) await waitCards(it);
       else if (it.waitForIngest === false) {       // footage already in: start now
         if (!scanFolder(it.folder).files) throw new Error('The shoot folder is empty');
       } else await waitQuiet(it);
@@ -627,6 +639,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
       it.result = { ...(it.result || {}), skips: (mixer.takes || []).reduce((n, t) => n + ((t.skips || []).length), 0),
         noLtc: (mixer.takes || []).filter((t) => t.error).length, audio: snap.day && snap.day.audio_source,
         notes: [...((snap.day && snap.day.notes) || [])] };
+      if (it.webinar) it.result.lengthMin = snap.day && snap.day.length_sec ? snap.day.length_sec / 60 : null;
       if (it.syncOnly) {
         const num = (a) => Number(/\d+$/.exec(a) || 0);
         Object.assign(it.result, { cameras: [...((snap.day && snap.day.angles) || [])], lengthMin: snap.day && snap.day.length_sec ? snap.day.length_sec / 60 : null,
@@ -641,6 +654,18 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
         if (!stopping) snap = await eng.runTranscribe({});
       }
       if (snap.steps.transcribe.status !== 'done') throw new Error(snap.steps.transcribe.error || `Transcribe ${snap.steps.transcribe.status}`);
+    } else if (phase === 'videos' && it.webinar) {
+      // one timeline per chapter of the script, or per slide number said out loud, or one for the whole read
+      snap = await eng.setManuscript({ file: it.webinar.script || null, replan: true });
+      const list = (snap.videos && snap.videos.videos) || [];
+      if (!list.length) throw new Error('Nothing found to cut');
+      const notes = [...((snap.day && snap.day.notes) || []), ...list.flatMap((v) => v.flags || [])];
+      const said = list.map((v) => Number((/^Slide (\d+)/.exec(v.name) || [])[1])).filter(Boolean);
+      if (!it.webinar.script && !said.length) notes.push('No slide numbers said out loud: one timeline');
+      const missed = [];
+      for (let n = said[0]; n < said[said.length - 1]; n += 1) if (!said.includes(n)) missed.push(n);
+      if (missed.length) notes.push(`Slide${missed.length === 1 ? '' : 's'} ${missed.join(', ')} not said out loud: in the timeline before`);
+      it.result = { ...(it.result || {}), videos: list.length, noCode: 0, notes };
     } else if (phase === 'videos') {
       // two slate sources: LPOS's slate log and the Camera 6 read. Either one names the videos; the run
       // stops only when both fail (Jordan 2026-12-14) — renaming every video by hand is worse than Run again

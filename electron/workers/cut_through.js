@@ -1394,7 +1394,7 @@ function createCutThrough(opts) {
   function saveHeadless(label, it) {
     const p = (getPrefs() || {}).cutThrough || {};
     const keep = { folder: it.folder, project: it.project, roles: it.roles || {}, ltcChannel: it.ltcChannel || 7, shiftFrames: it.shiftFrames || 0,
-      ...(it.syncOnly ? { syncOnly: true } : {}) };
+      ...(it.syncOnly ? { syncOnly: true } : {}), ...(it.webinar ? { webinar: it.webinar } : {}) };
     setPrefs({ cutThrough: { ...p, headlessRuns: { ...(p.headlessRuns || {}), [label]: keep } } });
   }
 
@@ -1408,11 +1408,18 @@ function createCutThrough(opts) {
       const before = stampOf(f.day);
       const { pipelineDir, wxPython } = settings();
       const redoFile = path.join(runDir(), `redo_${s.label}.json`);   // some videos of an earlier run
+      const script = hs.webinar ? 'prepare_recording.py' : 'prepare_folder.py';
+      const sources = path.join(runDir(), `sources_${s.label}.json`);
+      if (hs.webinar) {
+        fs.mkdirSync(runDir(), { recursive: true });
+        fs.writeFileSync(sources, JSON.stringify(hs.webinar.files), 'utf8');
+      }
       const roles = Object.entries(hs.roles || {}).map(([ch, a]) => `${ch}=${a}`).join(';');
-      const args = [path.join(pipelineDir, 'prepare_folder.py'), `FOLDER=${s.mc}`, `LABEL=${s.label}`, `OUT_DIR=${runDir()}`,
+      const args = hs.webinar ? [path.join(pipelineDir, script), `SOURCES=${sources}`, `LABEL=${s.label}`, `OUT_DIR=${runDir()}`,
+        `PROJECT=${s.project || ''}`, ...(ffmpegPath ? [`FFMPEG=${ffmpegPath}`] : [])] : [path.join(pipelineDir, script), `FOLDER=${s.mc}`, `LABEL=${s.label}`, `OUT_DIR=${runDir()}`,
         `MC=${s.label}`, `ROLES=${roles}`, `LTC_CHANNEL=${hs.ltcChannel || 7}`, `AUDIO_SHIFT_FRAMES=${hs.shiftFrames || 0}`,
         `PROJECT=${s.project || ''}`, ...(hs.syncOnly ? ['SYNC_ONLY=1'] : []), ...(fs.existsSync(redoFile) ? [`REDO=${redoFile}`] : []), ...(ffmpegPath ? [`FFMPEG=${ffmpegPath}`] : [])];
-      st.progress = { phase: 'Reading the shoot folder', phaseAt: Date.now(), bar: null };
+      st.progress = { phase: hs.webinar ? 'Reading the recording' : 'Reading the shoot folder', phaseAt: Date.now(), bar: null };
       const res = await runChild('prep', wxPython, args, {
         onLine: (line) => {
           const m = /^▸ (.*)/.exec(line);
@@ -1421,7 +1428,7 @@ function createCutThrough(opts) {
           return true;
         }
       });
-      let error = res.error || (res.code !== 0 ? exitError('prep', 'prepare_folder.py', res.code) : null);
+      let error = res.error || (res.code !== 0 ? exitError('prep', script, res.code) : null);
       if (!error && !wroteSince(f.day, before, started)) error = `day_${s.label}.json was not written`;
       const day = readJson(f.day);
       finish('prep', { error, report: st.log.slice(), reportFile: f.prepReport, data: day && !error ? prepData(day) : null });
@@ -1463,6 +1470,7 @@ function createCutThrough(opts) {
       // narration: one audio timeline per chapter, straight from the plans (no multicam, no FCPXML)
       const plans = vids.length ? vids.map((v) => [videoFiles(v.id).plan, v.name]) : [[files().plan, s.label]];
       const out = await runStep('build', 'build_narration.py', { LABEL: s.label, OUT_DIR: runDir(), DAY_FILE: files().day, PLAN_FILES: plans,
+        ...(s.day.recording ? { FOOTAGE_BIN: settings().footageBin || 'FOOTAGE' } : {}),
         ...(bin ? { SEQ_BIN: bin } : {}) });
       finish('build', { error: out.error, report: out.lines, reportFile: files().buildReport });
       return snapshot();
@@ -2627,13 +2635,16 @@ function createCutThrough(opts) {
    * chapter (planned and built one by one, like Videos). No file = drop the manuscript: one part
    * per spoken slide cue when the read has them ("Slide 12, titled …"), else one part.
    */
-  async function setManuscript({ file } = {}) {
+  async function setManuscript({ file, replan = false } = {}) {
     if (s.busy) throw new Error(`${s.busy} is still running`);
     needRunFolder();
     if (!isNarration(s.day)) throw new Error('A manuscript is for narration: pick an audio timeline and run Prep');
     const f = files();
     if (!fs.existsSync(f.words)) throw new Error('Run Transcribe first');
-    if (batchLive() || (s.videos && s.videos.batch && s.videos.batch.status === 'draft')) throw new Error('Discard or finish the batch first');
+    const b = s.videos && s.videos.batch;
+    // replan (a background run started over): a batch that was only priced is dropped
+    if (batchLive() || (b && b.status === 'draft' && !replan)) throw new Error('Discard or finish the batch first');
+    if (b && b.id && b.status === 'ended' && !b.collected) throw new Error('The last batch has ended: Collect it first');
     let chapters = [{ title: s.label, text: '' }];
     if (file) {
       const text = narrationLib.readManuscript(String(file));
@@ -3125,7 +3136,7 @@ function createCutThrough(opts) {
   if (background) {
     // the run's own engine: the steps, and what the page shows of the one going now (no logs)
     return {
-      snapshot, select, runPrep, runTranscribe, readSlate, findVideos, planVideos, cancel,
+      snapshot, select, runPrep, runTranscribe, readSlate, findVideos, setManuscript, planVideos, cancel,
       prepareBatch, submitBatch, refreshBatch, dashboardLabel,
       busy: () => s.busy,
       useProject: (name) => { if (name && s.project !== name) { s.project = name; show(null, ''); } },

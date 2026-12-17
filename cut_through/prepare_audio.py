@@ -35,7 +35,7 @@ def _common():
 
 
 _c = _common()
-_safe, merge_spans, tc_to_frames = _c._safe, _c.merge_spans, _c.tc_to_frames
+_safe, merge_spans, tc_to_frames, frame_fraction = _c._safe, _c.merge_spans, _c.tc_to_frames, _c.frame_fraction
 
 LABEL = globals().get("LABEL", "Narration")
 TIMELINE = globals().get("TIMELINE")
@@ -52,14 +52,6 @@ def say(msg: str = "") -> None:
 
 def phase(text: str) -> None:
     print(f"▸ {text}", flush=True)
-
-
-def frame_fraction(fps: float) -> Fraction:
-    """A timeline frame rate → exact frame duration (23.976 = 1001/24000)."""
-    for nominal in (24, 30, 48, 60, 120):
-        if abs(fps - nominal * 1000 / 1001) < 0.01:
-            return Fraction(1001, nominal * 1000)
-    return Fraction(1) / Fraction(fps).limit_denominator(1000)
 
 
 def source_start_sec(item, fd: Fraction) -> float:

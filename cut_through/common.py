@@ -303,3 +303,11 @@ def frames_to_tc(frame: int, fps: float, drop: bool = False) -> str:
     mm = (frame // (nominal * 60)) % 60
     hh = frame // (nominal * 3600)
     return f"{hh:02d}:{mm:02d}:{ss:02d}{sep}{ff:02d}"
+
+
+def frame_fraction(fps: float) -> Fraction:
+    """A timeline frame rate → exact frame duration (23.976 = 1001/24000)."""
+    for nominal in (24, 30, 48, 60, 120):
+        if abs(fps - nominal * 1000 / 1001) < 0.01:
+            return Fraction(1001, nominal * 1000)
+    return Fraction(1) / Fraction(fps).limit_denominator(1000)
