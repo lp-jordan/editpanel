@@ -15,6 +15,9 @@ multicam, then check it is the multicam the plans were made for. Plan: docs/cut-
      The mixer's mics stay plain clips; Build places them from the day file.
   3. Exports it and compares it with the day file: start timecode, angles, length (to the frame).
      A mismatch stops here, before anything is built.
+A Sync only shoot (day "sync_only") ends here, with sync_build.py: its mics are copies with real timecode and go
+inside the multicam too, an angle per mixer track. Resolve not taking them that way leaves a multicam of the
+cameras. Either way a starter timeline holds the multicam with every mic on its own track.
 Writes OUT_DIR/headless_<LABEL>.json: {multicam, id (the new multicam's unique id), ok, checks}.
 delete_original_mc.py reads the id after Build to remove this multicam once Build's copy is good.
 
@@ -35,6 +38,7 @@ LABEL = globals().get("LABEL", "")
 OUT_DIR = globals().get("OUT_DIR") or os.path.expanduser("~/Desktop")
 DAY_FILE = globals().get("DAY_FILE") or os.path.join(OUT_DIR, f"day_{LABEL}.json")
 FOOTAGE_BIN = globals().get("FOOTAGE_BIN") or "FOOTAGE"
+SEQ_BIN = globals().get("SEQ_BIN") or ""   # Sync only: the starter timeline's bin (default SEQUENCES)
 MC_BIN = ["SEQUENCES", "MC"]              # where the multicam button puts multicams
 PIPELINE = (os.path.dirname(os.path.abspath(globals()["__file__"])) if globals().get("__file__")
             else r"C:\lp-app-ecosystem\editpanel\cut_through")
@@ -118,6 +122,8 @@ def compare(xml: str, mc_name: str, day: dict) -> List[str]:
     angles = re.findall(r'<mc-angle [^>]*name="([^"]+)"', m.group(2))
     punch = (day.get("punch") or {}).get("angle")
     want = [a for a in day["angles"] if a != punch or punch in angles]     # Build adds the punch-in angle
+    if day.get("sync_only"):                                              # the mics are angles too (sync_build checks them)
+        angles = [a for a in angles if a in want]
     if sorted(angles) != sorted(want):
         out.append(f"angles {angles} vs the plans' {want}")
     length = Fraction(0)
@@ -130,6 +136,52 @@ def compare(xml: str, mc_name: str, day: dict) -> List[str]:
     if abs(float(length) - day["length_sec"]) > float(fd) * 1.5:
         out.append(f"length {float(length):.2f}s vs the plans' {day['length_sec']:.2f}s")
     return out
+
+
+def _sync_build():
+    spec = importlib.util.spec_from_file_location("cut_through_sync_build", os.path.join(PIPELINE, "sync_build.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def make_multicam(r: Any, mp: Any, clips: List[Any], day: dict, mc_bin: Any) -> List[Any]:
+    """The multicam the way the multicam button makes it → what Resolve made ([] = nothing)."""
+    mp.SetCurrentFolder(mc_bin)
+    options = {"name": day["multicam"], "startTimecode": day["start_tc"],
+               "frameRate": round(1 / float(Fraction(*day["frame_sec"])), 3),
+               "angleSyncMode": r.MULTICAM_ANGLE_SYNC_TIMECODE,
+               "angleNameMode": r.MULTICAM_ANGLE_NAME_CAMERA,
+               "detectSameCameraClipsMode": r.MULTICAM_DETECT_BY_CAMERA_NUMBER,
+               "createBinForSourceClips": False}
+    return _safe(lambda: mp.CreateMulticamClip(clips, options)) or []
+
+
+def multicam_with_mics(r: Any, project: Any, mp: Any, cams: List[Any], day: dict, mic_items: dict, mc_bin: Any, sb: Any):
+    """Sync only: (multicam with the mics inside, {track: angle}), or (None, {}) when Resolve won't do it right.
+    Tried with the angle called Mic n, then with a plain camera number (10 + n): which one Resolve groups a
+    track's takes by isn't documented. A multicam that fails the check is removed again."""
+    tries = (lambda ch: f"Mic {ch}", lambda ch: str(10 + ch))
+    for tag in tries:
+        for m in day["mics"]:
+            _safe(lambda: mic_items[m["path"]].SetMetadata("Camera #", tag(m["mixer_channel"])))
+        made = make_multicam(r, mp, cams + [mic_items[m["path"]] for m in day["mics"]], day, mc_bin)
+        why = "Resolve didn't make it" if not made else f"Resolve split it into {len(made)} multicams" if len(made) > 1 else None
+        if not why:
+            _v, src, _gone = export_multicam(r, project, mp, made[0], LABEL, OUT_DIR)
+            if not src:
+                why = "couldn't export it to check"
+            else:
+                xml = open(src, encoding="utf-8").read()
+                got = sb.mics_in_multicam(xml, day["multicam"], day)
+                bad = compare(xml, day["multicam"], day) + got["problems"]
+                if not bad:
+                    return made[0], got["angles"]
+                why = "; ".join(bad[:4])
+        say(f"   mics inside the multicam (as {tag(day['mics'][0]['mixer_channel'])!r}): {why}")
+        if made and not _safe(lambda: mp.DeleteClips(made), False):
+            raise RuntimeError(f"Couldn't remove the multicam that didn't work: delete {day['multicam']!r} from {' / '.join(MC_BIN)}, then Build again")
+    return None, {}
 
 
 def main() -> None:
@@ -204,6 +256,21 @@ def main() -> None:
     if failed:
         raise RuntimeError(f"Resolve didn't import {len(failed)} file(s), e.g. {failed[0]}")
 
+    # Sync only: the mics' timecode, as Resolve read it from the copies
+    sync = bool(day.get("sync_only"))
+    sb = _sync_build() if sync else None
+    mic_items = {}
+    if sync:
+        for m in day["mics"]:
+            c = in_pool.get(norm(m["path"]))
+            if c is None:
+                raise RuntimeError(f"{m['path']} isn't in the media pool")
+            if str(_safe(lambda: c.GetClipProperty("Start TC")) or "") != m["start_tc"]:
+                _safe(lambda: c.SetClipProperty("Start TC", m["start_tc"]), False)
+                if str(_safe(lambda: c.GetClipProperty("Start TC")) or "") != m["start_tc"]:
+                    say(f"   ⚠ {m['name']}: Start TC reads {_safe(lambda: c.GetClipProperty('Start TC'))}, should be {m['start_tc']}")
+            mic_items[m["path"]] = c
+
     # 2. the multicam, as the multicam button makes it
     if mine:
         mc = mine[0]
@@ -234,22 +301,22 @@ def main() -> None:
                     say(f"   ⚠ couldn't tag {os.path.basename(p['path'])} as camera {n}")
             cams.append((n, p["from_sec"], c))
         cams.sort(key=lambda x: (x[0], x[1]))
-        fps = 1 / float(Fraction(*day["frame_sec"]))
-        mp.SetCurrentFolder(mc_bin)
-        options = {"name": mc_name, "startTimecode": day["start_tc"], "frameRate": round(fps, 3),
-                   "angleSyncMode": r.MULTICAM_ANGLE_SYNC_TIMECODE,
-                   "angleNameMode": r.MULTICAM_ANGLE_NAME_CAMERA,
-                   "detectSameCameraClipsMode": r.MULTICAM_DETECT_BY_CAMERA_NUMBER,
-                   "createBinForSourceClips": False}
-        made = _safe(lambda: mp.CreateMulticamClip([c for _, _, c in cams], options))
+        mc, mic_angles = None, {}
+        if mic_items:
+            mc, mic_angles = multicam_with_mics(r, project, mp, [c for _, _, c in cams], day, mic_items, mc_bin, sb)
+        made = [mc] if mc else make_multicam(r, mp, [c for _, _, c in cams], day, mc_bin)
         if not made:
             raise RuntimeError("Resolve didn't make the multicam")
         if len(made) > 1:
             raise RuntimeError(f"Resolve split the cameras into {len(made)} multicams — check the clips' timecode")
         mc = made[0]
         state = {"multicam": mc_name, "id": _safe(lambda: mc.GetUniqueId()), "ok": False}
+        if sync:
+            state["mic_angles"] = {str(k): v for k, v in mic_angles.items()}
         json.dump(state, open(state_path, "w", encoding="utf-8"), indent=1)
-        say(f"2. Made {mc_name} in {' / '.join(MC_BIN)} from {len(cams)} camera clip(s)")
+        say(f"2. Made {mc_name} in {' / '.join(MC_BIN)} from {len(cams)} camera clip(s)"
+            + (f" and the mics: {', '.join(f'Mic {k} = {v}' if v != f'Mic {k}' else v for k, v in mic_angles.items())}" if mic_angles
+               else "; Resolve wouldn't take the mics inside it, so they're on the timeline only" if mic_items else ""))
 
     # 3. is it the multicam the plans were made for?
     phase("Checking the multicam against the plans")
@@ -263,6 +330,11 @@ def main() -> None:
         raise RuntimeError("the multicam isn't the one the plans were made for: " + "; ".join(diffs))
     say(f"3. Matches the plans: starts {day['start_tc']}, angles {day['angles']}, {day['length_sec'] / 60:.1f} min "
         f"(throwaway timeline deleted: {gone})")
+    if sync:
+        phase("Making the timeline")
+        seq = _c.find_bin(mp.GetRootFolder(), "SEQUENCES") if not SEQ_BIN else bin_path(mp, [p.strip() for p in SEQ_BIN.split(" / ") if p.strip() and p.strip().lower() != "master"])
+        state["timeline"] = sb.starter_timeline(project, mp, mc, day, seq or bin_path(mp, ["SEQUENCES"]), mic_items, say)
+        json.dump(state, open(state_path, "w", encoding="utf-8"), indent=1)
 
 
 try:
@@ -275,5 +347,5 @@ finally:
             fh.write("\n".join(_lines) + "\n")
     except Exception as exc:
         print(f"(Couldn't save report: {exc})")
-    for _k in ("LABEL", "OUT_DIR", "DAY_FILE", "FOOTAGE_BIN"):
+    for _k in ("LABEL", "OUT_DIR", "DAY_FILE", "FOOTAGE_BIN", "SEQ_BIN"):
         globals().pop(_k, None)

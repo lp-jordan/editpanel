@@ -1393,7 +1393,8 @@ function createCutThrough(opts) {
   }
   function saveHeadless(label, it) {
     const p = (getPrefs() || {}).cutThrough || {};
-    const keep = { folder: it.folder, project: it.project, roles: it.roles || {}, ltcChannel: it.ltcChannel || 7, shiftFrames: it.shiftFrames || 0 };
+    const keep = { folder: it.folder, project: it.project, roles: it.roles || {}, ltcChannel: it.ltcChannel || 7, shiftFrames: it.shiftFrames || 0,
+      ...(it.syncOnly ? { syncOnly: true } : {}) };
     setPrefs({ cutThrough: { ...p, headlessRuns: { ...(p.headlessRuns || {}), [label]: keep } } });
   }
 
@@ -1410,7 +1411,7 @@ function createCutThrough(opts) {
       const roles = Object.entries(hs.roles || {}).map(([ch, a]) => `${ch}=${a}`).join(';');
       const args = [path.join(pipelineDir, 'prepare_folder.py'), `FOLDER=${s.mc}`, `LABEL=${s.label}`, `OUT_DIR=${runDir()}`,
         `MC=${s.label}`, `ROLES=${roles}`, `LTC_CHANNEL=${hs.ltcChannel || 7}`, `AUDIO_SHIFT_FRAMES=${hs.shiftFrames || 0}`,
-        `PROJECT=${s.project || ''}`, ...(fs.existsSync(redoFile) ? [`REDO=${redoFile}`] : []), ...(ffmpegPath ? [`FFMPEG=${ffmpegPath}`] : [])];
+        `PROJECT=${s.project || ''}`, ...(hs.syncOnly ? ['SYNC_ONLY=1'] : []), ...(fs.existsSync(redoFile) ? [`REDO=${redoFile}`] : []), ...(ffmpegPath ? [`FFMPEG=${ffmpegPath}`] : [])];
       st.progress = { phase: 'Reading the shoot folder', phaseAt: Date.now(), bar: null };
       const res = await runChild('prep', wxPython, args, {
         onLine: (line) => {
@@ -1442,8 +1443,18 @@ function createCutThrough(opts) {
     }
   }
 
+  /** Build of a Sync only shoot: the footage, the multicam (mics inside when Resolve takes them) and one
+   *  timeline of it all, in headless_media.py. No plans, no round 2, no Check. */
+  async function buildSync() {
+    const out = await runStep('build', 'headless_media.py', { LABEL: s.label, OUT_DIR: runDir(), FOOTAGE_BIN: settings().footageBin || 'FOOTAGE', SEQ_BIN: settings().seqBin || '' });
+    saveLog('build');
+    finish('build', { error: out.error, report: out.lines, reportFile: path.join(files().dir, `headless_media_${s.label}.txt`) });
+    return snapshot();
+  }
+
   async function runBuild({ seqBin } = {}) {
     if (seqBin !== undefined) updateSettings({ seqBin });
+    if (s.day && s.day.sync_only) return buildSync();
     const vids = videosToBuild();
     if (s.videos && s.videos.active && !vids.length) throw new Error('No planned videos to build');
     if (!vids.length && !fs.existsSync(files().plan)) throw new Error('No plan for this label yet');
@@ -1546,6 +1557,17 @@ function createCutThrough(opts) {
             error = ok ? null : (st.error || `Build ${st.status || 'stopped'}`);
           } catch (err) {
             error = errMsg(err);
+          }
+          if (it.syncOnly) {
+            const made = (ok && readJson(path.join(files().dir, `headless_${it.label}.json`))) || {};
+            headless.markBuilt(it.label, { ok, error, took: Date.now() - t0, multicam: made.multicam || null, timeline: made.timeline || null,
+              micAngles: made.mic_angles || {} }, it.project);
+            projectHeld = false;
+            applyPendingProject();
+            buildAll.results.push({ label: it.label, ok, error });
+            buildAll.done += 1;
+            emit();
+            continue;
           }
           // Check's marks per video, for the shoot's Review list
           let check = null;

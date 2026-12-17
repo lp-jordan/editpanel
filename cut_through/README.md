@@ -16,6 +16,13 @@ Build / republish on LP1: `node scripts/build-transcription-pack.mjs` — locks 
 committed lock), fetches the same Python from NuGet, installs, downloads the models, self-tests
 online and offline, writes the tar to the NAS, then `pack.json` last. Needs an NVIDIA GPU to run fast.
 
+**Sync only (1.2.269).** New cut-through → What to make → Sync only: no transcript, no plans. `prepare_folder.py`
+(`SYNC_ONLY=1`) keeps every mixer track with sound as "Mic <track>" and `stamp_mics.py` writes a copy of each into
+`<run folder>/MICS` with the timecode from the mixer's timecode track in its header (skips = silence, drift taken up;
+Resolve uses these copies, so don't delete them). Build is `headless_media.py` + `sync_build.py`: one multicam with the
+mics inside, an angle per track, checked against its export; if Resolve won't take them, a multicam of the cameras. Either
+way a timeline `<shoot>_SYNC` holds the multicam with every mic on its own track and the cameras' sound muted.
+
 **Round 2 after Build (1.2.217).** Build runs straight on, unattended, unless the page's **Round 2
 after Build** setting is off: every built video's audio is rendered (what review would play),
 `refine_check.py` (pack Python) listens to it — forced alignment at every join (`join_check.py`) and

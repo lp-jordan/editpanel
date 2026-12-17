@@ -12,12 +12,17 @@ const CTS_STAGES = [
   ['videos', 'Videos'], ['plan', 'Plan'], ['build', 'Build']
 ];
 
-/** Each stage of a shoot: done / run / need / fail / wait. Footage and Sync are both Prep. */
-function ctsStages(it, cur, buildAll) {
+/** Sync only: Cameras and Mics are both Prep. */
+const CTS_SYNC_STAGES = [['wait', 'Ingest'], ['cameras', 'Cameras'], ['mics', 'Mics'], ['build', 'Build']];
+
+/** Each stage of a shoot: done / run / need / fail / wait. Footage and Sync are both Prep.
+ *  prepPhase: what Prep says it's doing (Sync only: the mixer comes after the cameras). */
+function ctsStages(it, cur, buildAll, prepPhase) {
   const done = it.done || {};
   const live = cur && cur.label === it.label ? cur.phase : null;
-  const phaseOf = (k) => (k === 'footage' || k === 'sync' ? 'prep' : k);
-  return CTS_STAGES.map(([k, label]) => {
+  const phaseOf = (k) => (['footage', 'sync', 'cameras', 'mics'].includes(k) ? 'prep' : k);
+  const onMics = /\bmics?\b|mixer/i.test(prepPhase || '');
+  return (it.syncOnly ? CTS_SYNC_STAGES : CTS_STAGES).map(([k, label]) => {
     const ph = phaseOf(k);
     let st = 'wait';
     if (k === 'build') {
@@ -25,7 +30,7 @@ function ctsStages(it, cur, buildAll) {
       else if (it.built && it.built.ok) st = 'done';
       else if (it.built && !it.built.ok) st = 'fail';
     } else if (done[ph]) st = 'done';
-    else if (live === ph) st = 'run';
+    else if (live === ph) st = k === 'cameras' && onMics ? 'done' : k === 'mics' && !onMics ? 'wait' : 'run';
     else if (it.status === 'approve' && ph === 'plan') st = 'need';
     else if (it.status === 'planning' && ph === 'plan') st = 'run';
     else if (it.status === 'failed' && it.phase === ph) st = 'fail';
@@ -46,7 +51,7 @@ function ctsPill(it, cur, buildAll, pct, stage) {
   if (it.status === 'planning') return ['Planning', 'run'];
   if (it.status === 'approve') return ['Needs your OK', 'need'];
   if (it.status === 'failed') return ['Stopped', 'fail'];
-  if (it.status === 'ready' && it.built && it.built.ok) return ['Ready to review', 'done'];
+  if (it.status === 'ready' && it.built && it.built.ok) return [it.syncOnly ? 'Ready to cut' : 'Ready to review', 'done'];
   if (it.status === 'ready' && it.built) return ['Build failed', 'fail'];
   if (it.status === 'ready') return ['Ready to build', 'ready'];
   if (it.status === 'stopped') return ['Stopped', 'wait'];
@@ -59,12 +64,14 @@ function ctsDetail(it) {
   if (it.status === 'failed' && it.error) return it.error;
   if (it.status === 'approve') return it.error || 'Plan needs your OK';
   if (it.built && it.built.ok) {
+    if (it.syncOnly) return `${it.built.multicam || it.label} · ${it.built.timeline || ''}`;
     const c = it.built.check;
     return `${it.built.videos} timeline${it.built.videos === 1 ? '' : 's'}${c ? ` · ${c.red} must fix · ${c.yellow} check · ${c.repeats} repeat` : ''}`;
   }
   if (it.built && it.built.error) return it.built.error;
   if (r.waiting && !(it.done && it.done.wait)) return `${r.waiting.files} files · ${r.waiting.gb} GB${r.waiting.cards ? '' : ` · still ${r.waiting.quietFor} min`}`;
   const bits = [];
+  if (it.syncOnly && r.cameras) bits.push('Sync only', `${r.cameras.length} camera${r.cameras.length === 1 ? '' : 's'}`, `${r.mics.length} mic${r.mics.length === 1 ? '' : 's'}`);
   if (r.videos != null) bits.push(`${r.videos} video${r.videos === 1 ? '' : 's'}`);
   if (r.noCode) bits.push(`${r.noCode} with no code`);
   if (r.batch === 'sent') bits.push('batch sent');
@@ -178,6 +185,13 @@ function ctsPct(headless, steps) {
   return p ? (p.overall ?? p.bar ?? null) : null;
 }
 
+/** What Prep says it's doing right now, or null. */
+function ctsPrepPhase(headless, steps) {
+  const cur = headless && headless.current;
+  const st = cur && cur.phase === 'prep' && steps && steps.prep;
+  return (st && st.status === 'running' && st.progress && st.progress.phase) || null;
+}
+
 /** The run still has this one (a planned / stopped shoot is free while others run). */
 function ctsHeld(it, headless) {
   return Boolean(headless && headless.running) && !it.finishedAt && !['ready', 'approve', 'failed', 'stopped'].includes(it.status);
@@ -212,7 +226,7 @@ function ctsActions(it, { headless, buildAll, project, busy, act }) {
     it.status === 'running' && { label: 'Stop the run', run: () => act.stop() },
     free && ctsCanResume(it) && { label: 'Continue', disabled: busy && !(headless && headless.running), run: () => act.resume(it) },
     free && !it.built && { label: 'Start over', disabled: busy && !(headless && headless.running), run: () => act.startOver(it) },
-    free && { label: 'Step by step', disabled: busy || Boolean(buildAll) || !here, title: elsewhere, run: () => act.stepByStep(it) },
+    free && !it.syncOnly && { label: 'Step by step', disabled: busy || Boolean(buildAll) || !here, title: elsewhere, run: () => act.stepByStep(it) },
     '-',
     { label: 'Open footage folder', run: () => act.openFolder(it.folder) },
     it.runDir && { label: 'Open run folder', run: () => act.openFolder(it.runDir) },
@@ -317,7 +331,7 @@ function CtShoots({ headless, steps, buildAll, project, busy, error, live, act, 
                 </div>
                 <span className={`cts-pill is-${tone}`}>{pill}</span>
               </div>
-              <CtsBars stages={ctsStages(it, cur, buildAll)} pct={it.status === 'running' ? pct : null} />
+              <CtsBars stages={ctsStages(it, cur, buildAll, ctsPrepPhase(headless, steps))} pct={it.status === 'running' ? pct : null} />
               <span className={`cts-detail${it.status === 'failed' ? ' is-fail' : ''}`}>
                 {(live && live(it)) || ctsDetail(it)}
               </span>
@@ -389,6 +403,7 @@ function CtNewShoot({ project, runFolder, onChooseRunFolder, onAdd, onBack, onMu
   const [delivery, setDelivery] = React.useState('scripted');
   const [direction, setDirection] = React.useState('');
   const [start, setStart] = React.useState('now');
+  const [syncOnly, setSyncOnly] = React.useState(false);
   async function pick() {
     const r = await window.dialogAPI.pickFolder();
     if (!r || r.canceled) return;
@@ -478,16 +493,30 @@ function CtNewShoot({ project, runFolder, onChooseRunFolder, onAdd, onBack, onMu
             ))}
           </section>
 
+          <section className="panel cts-section">
+            <h3 className="cts-h">3 · What to make</h3>
+            <div className="cts-choice">
+              <button type="button" className={`cts-choice-btn${syncOnly ? '' : ' is-on'}`} aria-pressed={!syncOnly} onClick={() => setSyncOnly(false)}>Full cut</button>
+              <button type="button" className={`cts-choice-btn${syncOnly ? ' is-on' : ''}`} aria-pressed={syncOnly} onClick={() => setSyncOnly(true)}>Sync only</button>
+            </div>
+          </section>
+
           {scan.takes > 0 && (
             <section className="panel cts-section">
-              <h3 className="cts-h">3 · Audio</h3>
-              {hasSolo && known && (
+              <h3 className="cts-h">4 · Audio</h3>
+              {syncOnly && (
+                <div className="cts-line">
+                  <span className="cts-line-what">Mics</span>
+                  <span className="cts-line-detail">Every track with sound</span>
+                </div>
+              )}
+              {!syncOnly && hasSolo && known && (
                 <div className="cts-line">
                   <span className="cts-line-what">Solo</span>
                   <span className="cts-line-detail">Camera 1{soloTracks.length ? ` · mic on track ${soloTracks.join(' or ')}` : ''}</span>
                 </div>
               )}
-              {hasSolo && known && cams.includes(1) && (
+              {!syncOnly && hasSolo && known && cams.includes(1) && (
                 <div className="cts-line">
                   <span className="cts-line-what">Close-up</span>
                   <span className="cts-line-detail">
@@ -496,7 +525,7 @@ function CtNewShoot({ project, runFolder, onChooseRunFolder, onAdd, onBack, onMu
                   </span>
                 </div>
               )}
-              {hasConvo && (
+              {!syncOnly && hasConvo && (
                 <>
                   <div className="cts-line">
                     <span className="cts-line-what">Speakers</span>
@@ -549,9 +578,9 @@ function CtNewShoot({ project, runFolder, onChooseRunFolder, onAdd, onBack, onMu
           )}
 
           <section className="panel cts-section">
-            <h3 className="cts-h">{scan.takes > 0 ? '4' : '3'} · How to cut it</h3>
+            <h3 className="cts-h">{scan.takes > 0 ? '5' : '4'} · {syncOnly ? 'When' : 'How to cut it'}</h3>
             <div className="cts-two">
-              {hasSolo && (
+              {!syncOnly && hasSolo && (
                 <label className="cts-field">Solo delivery
                   <select className="settings-input" value={delivery} onChange={(e) => setDelivery(e.target.value)}>
                     {CT_DELIVERY.filter(([k]) => k !== 'convo').map(([k, t]) => <option key={k} value={k}>{t}</option>)}
@@ -565,9 +594,11 @@ function CtNewShoot({ project, runFolder, onChooseRunFolder, onAdd, onBack, onMu
                 </select>
               </label>
             </div>
-            <label className="cts-field">Direction (optional)
-              <textarea className="settings-input" rows={2} value={direction} onChange={(e) => setDirection(e.target.value)} />
-            </label>
+            {!syncOnly && (
+              <label className="cts-field">Direction (optional)
+                <textarea className="settings-input" rows={2} value={direction} onChange={(e) => setDirection(e.target.value)} />
+              </label>
+            )}
           </section>
         </>
       )}
@@ -578,8 +609,9 @@ function CtNewShoot({ project, runFolder, onChooseRunFolder, onAdd, onBack, onMu
           {!project ? 'Open a Resolve project first' : !runFolder ? `No run folder for ${project}` : ''}
         </span>
         {project && !runFolder && <button type="button" className="btn ghost" onClick={onChooseRunFolder}>Choose run folder</button>}
-        <button type="button" className="btn primary" disabled={!ready || probing}
-          onClick={() => onAdd({ folder, label, project, roles, ltcChannel: ltc, shiftFrames: Number(shift) || 0, delivery: hasSolo ? delivery : '', direction,
+        <button type="button" className="btn primary" disabled={!ready || (probing && !syncOnly)}
+          onClick={() => onAdd({ folder, label, project, syncOnly, roles: syncOnly ? {} : roles, ltcChannel: ltc, shiftFrames: Number(shift) || 0,
+            delivery: hasSolo && !syncOnly ? delivery : '', direction: syncOnly ? '' : direction,
             waitForIngest: start === 'ingest' })}>Start</button>
       </div>
     </div>
@@ -599,6 +631,10 @@ function ctsStageDetail(it, k, buildAll) {
       return done.prep ? `${r.noLtc ? `${r.noLtc} mixer take${r.noLtc === 1 ? '' : 's'} not this shoot · ` : ''}audio: ${r.audio || '—'}` : '';
     case 'sync':
       return done.prep ? `${r.skips ? `${r.skips} mixer skip${r.skips === 1 ? '' : 's'} · ` : ''}${(r.notes || []).filter((n) => !/slate|no-code|couldn't be planned/i.test(n)).length} note(s)` : '';
+    case 'cameras':
+      return r.cameras ? `${r.cameras.join(', ')}${r.lengthMin ? ` · ${ctDuration(r.lengthMin * 60000)}` : ''}` : '';
+    case 'mics':
+      return r.mics ? `${r.mics.join(', ') || 'None'}${r.skips ? ` · ${r.skips} mixer skip${r.skips === 1 ? '' : 's'}` : ''}` : '';
     case 'transcribe':
       return done.transcribe ? 'Done' : '';
     case 'videos':
@@ -610,7 +646,7 @@ function ctsStageDetail(it, k, buildAll) {
       return r.planned != null ? `${r.planned} of ${r.videos} planned${r.failed ? ` · ${r.failed} failed` : ''}` : '';
     case 'build':
       if (buildAll && buildAll.current === it.label) return 'Building in Resolve';
-      if (it.built && it.built.ok) return `${it.built.videos} timelines · ${ctWhen(it.built.at)}`;
+      if (it.built && it.built.ok) return it.syncOnly ? ctWhen(it.built.at) : `${it.built.videos} timelines · ${ctWhen(it.built.at)}`;
       if (it.built) return it.built.error || 'Failed';
       return 'In Resolve, when you are ready';
     default:
@@ -627,7 +663,7 @@ function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack
   // the run still has this one (a planned / stopped shoot is free while others run)
   const held = ctsHeld(it, headless);
   const pct = it.status === 'running' ? ctsPct(headless, ct.bg && ct.bg.steps) : null;
-  const stages = ctsStages(it, cur, buildAll);
+  const stages = ctsStages(it, cur, buildAll, ctsPrepPhase(headless, ct.bg && ct.bg.steps));
   const r = it.result || {};
   const built = it.built && it.built.ok;
   const isReady = it.status === 'ready' && !built;
@@ -659,7 +695,7 @@ function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack
         <span className={`cts-pill is-${tone}`}>{pill}</span>
         {held && <CtsIconButton icon="stop" label="Stop the run" onClick={onStop} />}
         {!held && !buildAll && ctsCanResume(it) && <CtsIconButton icon="play" label="Continue" disabled={busy && !running} onClick={onRun} />}
-        {!held && !buildAll && (
+        {!held && !buildAll && !it.syncOnly && (
           <CtsIconButton icon="steps" label={here ? 'Step by step' : `Step by step: ${elsewhere}`} disabled={busy || !here} onClick={onStepByStep} />
         )}
         {it.status === 'approve' && r.estimate != null && (
@@ -678,13 +714,13 @@ function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack
       )}
 
       {/* Running (and the record of every step afterwards) */}
-      {!isReady && !built && (
+      {(it.syncOnly || (!isReady && !built)) && (
         <section className="panel cts-stages">
           {stages.map((s) => (
             <div key={s.k} className={`cts-stage is-${s.st}`}>
               <span className="cts-dot" />
               <span className="cts-stage-name">{s.label}</span>
-              <span className="cts-stage-detail">{s.st === 'fail' && it.status === 'failed' && it.error && s.k !== 'sync' && s.k !== 'build' ? it.error : ctsStageDetail(it, s.k, buildAll)}</span>
+              <span className="cts-stage-detail">{s.st === 'fail' && it.status === 'failed' && it.error && !['sync', 'mics', 'build'].includes(s.k) ? it.error : ctsStageDetail(it, s.k, buildAll)}</span>
               <span className="cts-stage-state">
                 {CTS_STATE_WORD[s.st]}
                 <i>{s.st === 'run' && <b style={{ width: `${pct != null ? Math.round(pct) : 100}%` }} />}</i>
@@ -695,7 +731,7 @@ function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack
       )}
 
       {/* Results: ready to build */}
-      {(isReady || built) && (
+      {!it.syncOnly && (isReady || built) && (
         <div className="cts-tiles">
           <div className="panel cts-tile"><span className="cts-tile-label">Footage</span>
             <span className="cts-tile-big">{r.waiting ? `${r.waiting.files} files` : '—'}</span>
@@ -715,8 +751,25 @@ function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack
 
       {notes.length > 0 && <CtsNotes notes={notes} />}
 
+      {/* Sync only: what Build made */}
+      {it.syncOnly && built && (
+        <section className="panel cts-section">
+          <h3 className="cts-h">Built {ctWhen(it.built.at)}{it.built.took ? ` · ${ctDuration(it.built.took)}` : ''}</h3>
+          <div className="cts-line">
+            <span className="cts-line-what">Multicam</span>
+            <span className="cts-line-detail">{it.built.multicam}{r.mics && r.mics.length
+              ? (Object.keys(it.built.micAngles || {}).length
+                ? ` · ${Object.entries(it.built.micAngles).map(([ch, a]) => (a === `Mic ${ch}` ? a : `Mic ${ch} is ${a}`)).join(', ')}` : ' · cameras only') : ''}</span>
+          </div>
+          <div className="cts-line">
+            <span className="cts-line-what">Timeline</span>
+            <span className="cts-line-detail">{it.built.timeline}{r.mics && r.mics.length ? ` · ${r.mics.join(', ')}` : ''}</span>
+          </div>
+        </section>
+      )}
+
       {/* Review: built */}
-      {built && (
+      {!it.syncOnly && built && (
         <section className="panel cts-section">
           <div className="cts-review-head">
             <h3 className="cts-h cts-grow">Built {ctWhen(it.built.at)}{it.built.took ? ` · ${ctDuration(it.built.took)}` : ''}</h3>
@@ -738,7 +791,7 @@ function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack
       )}
 
       {/* Results: the videos (read from the shoot's run folder) */}
-      {(isReady || it.status === 'approve' || it.status === 'planning') && (
+      {!it.syncOnly && (isReady || it.status === 'approve' || it.status === 'planning') && (
         <section className="panel cts-section">
           <div className="cts-review-head">
             <h3 className="cts-h cts-grow">Videos</h3>

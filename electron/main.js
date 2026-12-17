@@ -2854,7 +2854,7 @@ app.whenReady().then(() => {
       if (!Notification.isSupported()) return;
       const ok = (r.approve || []).map((a) => `${a.label} · about $${Number(a.estimate || 0).toFixed(2)}`);
       const body = ok.length ? `Plan needs your OK: ${ok.join('; ')}`
-        : `${r.ready} of ${r.total} shoot(s) planned${r.failed ? ` · ${r.failed} failed` : ''}`;
+        : `${r.ready} of ${r.total} shoot(s) ready${r.failed ? ` · ${r.failed} failed` : ''}`;
       const title = ok.length ? 'Cut-through: Plan needs your OK'
         : r.ready ? 'Cut-through background run: ready to Build' : 'Cut-through background run stopped';
       const n = new Notification({ title, body });

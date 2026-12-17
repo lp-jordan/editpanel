@@ -17,6 +17,8 @@ const fs = require('fs');
 const path = require('path');
 
 const PHASES = ['wait', 'prep', 'transcribe', 'videos', 'plan'];
+const SYNC_PHASES = ['wait', 'prep'];   // Sync only: the editor cuts by hand, so nothing is transcribed or planned
+const phasesOf = (it) => (it.syncOnly ? SYNC_PHASES : PHASES);
 const COST_LIMIT_USD = 6;           // a run's batch (one multicam) costing more waits for the editor's OK (Jordan 2026-12-14)
 const BATCH_ASK_MS = 60 * 1000;         // between steps: not more often than this
 const DONE = ['ready', 'approve', 'failed', 'stopped'];   // the run has let go of these
@@ -279,7 +281,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
 
   /** One run: a folder, its label, the project whose run folder its files are in, and Prep/Plan settings. */
   function add({ folder, label, project, roles = {}, ltcChannel = 7, shiftFrames = 0, delivery = '', direction = '', waitForIngest = true,
-    waitForCards = false } = {}) {
+    waitForCards = false, syncOnly = false } = {}) {
     const dir = String(folder || '').trim();
     if (!dir || !fs.existsSync(dir)) throw new Error('Pick the shoot folder');
     if (!project) throw new Error('Open a Resolve project first');   // only for the run folder: Build decides where it goes
@@ -296,6 +298,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
       waitForIngest: waitForIngest !== false,
       // started from card ingest (step 6): wait for that copy to finish, not for 10 quiet minutes
       waitForCards: Boolean(waitForCards),
+      ...(syncOnly ? { syncOnly: true } : {}),
       status: 'queued', phase: null, done: {}, error: null, result: null, addedAt: now() };
     eng.saveHeadless(name, it);
     q.items.push(it);
@@ -310,6 +313,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
     const it = find(label, project);
     if (!it) throw new Error('That shoot is gone from the list');
     if (holds(it.label, it.project)) throw new Error(`${it.label} is in the background run — wait for it, or stop the run`);
+    if (it.syncOnly) throw new Error(`${it.label} is synced only: it has no videos to redo`);
     const dir = eng.runDirOf(it);
     const day = dir && readDay(path.join(dir, `day_${it.label}.json`));
     const found = dir && readDay(path.join(dir, `videos_${it.label}.json`));
@@ -581,6 +585,11 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
       it.result = { ...(it.result || {}), skips: (mixer.takes || []).reduce((n, t) => n + ((t.skips || []).length), 0),
         noLtc: (mixer.takes || []).filter((t) => t.error).length, audio: snap.day && snap.day.audio_source,
         notes: [...((snap.day && snap.day.notes) || [])] };
+      if (it.syncOnly) {
+        const num = (a) => Number(/\d+$/.exec(a) || 0);
+        Object.assign(it.result, { cameras: [...((snap.day && snap.day.angles) || [])], lengthMin: snap.day && snap.day.length_sec ? snap.day.length_sec / 60 : null,
+          mics: [...new Set(((snap.day && snap.day.mics) || []).map((m) => m.angle))].sort((a, b) => num(a) - num(b)) });
+      }
     } else if (phase === 'transcribe') {
       snap = await eng.runTranscribe({});
       // Build's listening pass shares the graphics card: if memory ran out, wait for Build and try once more
@@ -722,11 +731,12 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
       for (const it of q.items) {
         if (stopping) break;
         if (!q.items.includes(it) || it.finishedAt || ['failed', 'ready', 'approve', 'planning'].includes(it.status)) continue;
-        for (const phase of PHASES) {
+        const phases = phasesOf(it);
+        for (const phase of phases) {
           if (stopping) break;
           try {
             await runPhase(it, phase);
-            it.status = phase === 'plan' ? (it.done && it.done.plan ? 'ready' : 'planning') : 'waiting';
+            it.status = phase === 'plan' ? (it.done && it.done.plan ? 'ready' : 'planning') : phase === phases[phases.length - 1] ? 'ready' : 'waiting';
             it.phase = phase;
           } catch (err) {
             if (stopping) { it.status = 'stopped'; it.error = null; break; }

@@ -50,6 +50,10 @@ Settings (globals, or key=value on the command line):
            timecode is placed by picture (its file_tc + start_tc go in the day file; the morning Build
            sets the clip's Start TC), the ATEM's clips move onto the TC-1s' clock, and an ATEM input no
            card covers becomes that camera. 0 = off.
+  SYNC_ONLY  1: no edit follows, the editor cuts by hand. Every mixer track with sound is kept, as "Mic <track>"
+           (no people, no close-ups, no punch-in, cameras keep their numbers), and is written to
+           OUT_DIR/MICS as a copy with the real timecode in its header (stamp_mics.py), so Build can put it
+           inside the multicam. No mixer sound is fine: the cameras are still synced. 0 = off (default).
   REDO     a redo_<LABEL>.json (EditPanel's Redo): only these videos of an earlier run of this folder. Its clips
            stay exactly where that run put them (both multicams use the same media pool clips), files added to
            the folder since are placed as usual, and everything outside the videos is left out.
@@ -64,6 +68,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import statistics
 import subprocess
 import sys
@@ -397,6 +402,28 @@ def live_tracks(take: dict, ltc_ch: int, blocks: int = 300, spans: Optional[List
     return out
 
 
+def tracks_with_sound(take: dict, ltc_ch: Optional[int], blocks: int = 1500) -> Dict[int, float]:
+    """Sync only: every track somebody could be on, also one worn for a few minutes of a long day
+    (live_tracks goes by how loud a track is most of the time, and would miss it).
+    → {channel: its loudest half-second, dBFS}. Out: silence, hiss, and a steady tone."""
+    import numpy as np
+    out = {}
+    for ch, path in sorted(take.get("files", {}).items()):
+        if ch == ltc_ch:
+            continue
+        try:
+            w = ltc.Wav(path)
+        except Exception:
+            continue
+        n = w.rate // 2
+        step = max(n, w.frames // blocks)
+        lv = [20 * np.log10(float(np.sqrt(np.mean(x.astype(np.float64) ** 2))) + 1e-12)
+              for x in (w.read(at, n, 0) for at in range(0, max(1, w.frames - n), step)) if len(x)]
+        if lv and max(lv) > -50 and max(lv) - float(np.percentile(lv, 10)) > 10:
+            out[ch] = round(max(lv), 1)
+    return out
+
+
 def two_people(path_a: str, path_b: str, blocks: int = 300) -> bool:
     """Two live mics: two people talking in turn (each mic is clearly the louder one part of the time;
     Frenzy's read about 12 dB either way), or one person with a backup mic (the same one always is)?"""
@@ -626,6 +653,33 @@ def pick_sound(clips: List[dict], ffmpeg: str, fd: Fraction, notes: List[str], c
     return {"paths": {c["path"] for c in groups[got]}, "levels": levels}
 
 
+def stamp(tracks: List[tuple], fd: Fraction, shift: int, lo: int, hi: int, st: Dict[str, str], sec, fps: float, drop: bool) -> List[dict]:
+    """Sync only: the mics as copies with timecode, in OUT_DIR/MICS → the day file's mic entries."""
+    import stamp_mics
+    out_dir = os.path.join(st.get("OUT_DIR") or os.path.expanduser("~/Desktop"), "MICS")
+    os.makedirs(out_dir, exist_ok=True)
+    need = sum(stamp_mics.size(path, res, fd, shift, lo, hi) for _, res, _, path in tracks)
+    have = sum(os.path.getsize(os.path.join(out_dir, f)) for f in os.listdir(out_dir))
+    free = shutil.disk_usage(out_dir).free
+    if need - have > free:
+        raise RuntimeError(f"Not enough room for the synced mics: {need / 1e9:.1f} GB needed, {free / 1e9:.1f} GB free in {out_dir}")
+    mics = []
+    used = set()
+    for i, (take, res, ch, path) in enumerate(tracks, 1):
+        phase(f"Writing synced mics {i}/{len(tracks)}")
+        name, k = f"Mic {ch} {take}", 2
+        while name in used:                              # two takes of the same name, in different folders
+            name, k = f"Mic {ch} {take} ({k})", k + 1
+        used.add(name)
+        for c in stamp_mics.write(path, res, fd, shift, lo, hi, out_dir, name):
+            mics.append({"name": os.path.basename(c["path"]), "angle": f"Mic {ch}", "path": c["path"], "source": path,
+                         "file_zero_sec": sec(c["start"] - lo), "from_sec": sec(c["start"] - lo), "to_sec": sec(c["end"] - lo),
+                         "start_tc": _c.frames_to_tc(c["start"], fps, drop), "channels": 1, "take": take, "mixer_channel": ch})
+    if mics:
+        say(f"Mics: {', '.join(sorted({m['angle'] for m in mics}, key=_c.cam_no))} — {len(mics)} file(s) with timecode in {out_dir}")
+    return mics
+
+
 def build_day(st: Dict[str, str]) -> dict:
     folder = st.get("FOLDER") or ""
     if not os.path.isdir(folder):
@@ -635,6 +689,10 @@ def build_day(st: Dict[str, str]) -> dict:
     roles = parse_roles(st.get("ROLES", ""))
     ltc_ch = int(st.get("LTC_CHANNEL") or 7)
     shift = int(st.get("AUDIO_SHIFT_FRAMES") or 0)
+
+    sync = st.get("SYNC_ONLY", "0") == "1"
+    if sync:
+        roles, st = {}, {**st, "PUNCH": "0", "WHO_CHECK": "0"}
 
     redo = None
     if st.get("REDO"):
@@ -728,6 +786,13 @@ def build_day(st: Dict[str, str]) -> dict:
     slate = [c for c in clips if atem_audio and c["atem"] and c["audio"] and c["cam"] == atem_audio["cam"]]
     by_sound = None                                     # (Reference, lead), read once, when a take needs it
     slack = 60 / float(fd)                              # a minute either side of the cameras
+    def mic_tracks(take, ch):                            # Sync only: every track with sound, under its own number
+        live = tracks_with_sound(take, ch)
+        quiet = [c for c in sorted(take["files"]) if c != ch and c not in live]
+        if quiet:
+            notes.append(f"Take {take['take']}: no sound on track{'s' if len(quiet) > 1 else ''} {', '.join(map(str, quiet))}: left out")
+        return live, {c: f"Mic {c}" for c in sorted(live)}
+
     for i, take in enumerate(takes, 1):
         phase(f"Looking for timecode on mixer take {i}/{len(takes)} ({take['take']})")
         ch, q = find_ltc(take, ltc_ch, fd)
@@ -759,7 +824,10 @@ def build_day(st: Dict[str, str]) -> dict:
                     mixer["not_this_shoot"].append({"take": take["take"], "why": "not during these videos"})
                     continue
                 live = live_tracks(take, 0, spans=part)
-            take_roles = dict(roles) or auto_roles(take["take"], live, speakers, solo_tracks, solo_cam, card_angles, notes, take["files"], part)
+            if sync:
+                live, take_roles = mic_tracks(take, None)
+            else:
+                take_roles = dict(roles) or auto_roles(take["take"], live, speakers, solo_tracks, solo_cam, card_angles, notes, take["files"], part)
             t = {"take": take["take"], "ltc_channel": None, "placed_by": "sound", "coverage": round(res["coverage"], 3),
                  "drift_ppm": None if res["drift_ppm"] is None else round(res["drift_ppm"], 1), "pieces": len(res["pieces"]),
                  "skips": [], "error": None, "live": sorted(live), "roles": {str(k): v for k, v in sorted(take_roles.items())},
@@ -797,6 +865,10 @@ def build_day(st: Dict[str, str]) -> dict:
             continue
         if roles:
             take_roles = dict(roles)
+        elif sync:
+            phase(f"Listening for live tracks in mixer take {take['take']}")
+            live, take_roles = mic_tracks(take, ch)
+            t["live"] = sorted(live)
         else:
             phase(f"Listening for live tracks in mixer take {take['take']}")
             live = live_tracks(take, ch, spans=part)
@@ -907,7 +979,7 @@ def build_day(st: Dict[str, str]) -> dict:
     heard = [t["take"] for t in mixer["takes"] if t.get("placed_by") == "sound"]
     if heard:
         notes.append(f"No timecode on mixer take{'s' if len(heard) > 1 else ''} {', '.join(heard)}: placed by sound in the ATEM's recording")
-    sound = None if any(r[3] for r in readings) else pick_sound(clips, ffmpeg, fd, notes, bool(cards))
+    sound = None if sync or any(r[3] for r in readings) else pick_sound(clips, ffmpeg, fd, notes, bool(cards))
     origin = min(c["in_f"] for c in clips)
 
     def sec(frames) -> float:
@@ -962,6 +1034,7 @@ def build_day(st: Dict[str, str]) -> dict:
         + f"; {fps:.3f} fps; multicam starts {_c.frames_to_tc(origin, fps, drop)}")
 
     mics = []
+    stamped = []                                         # Sync only: (take, its reading, track, its file)
     for take, t, res, take_roles in readings:
         rate = res["rate"]
         for sk in res["skips"]:
@@ -971,6 +1044,9 @@ def build_day(st: Dict[str, str]) -> dict:
             path = take["files"].get(mch)
             if not path:
                 say(f"   ⚠ take {take['take']}: no file for channel {mch} ({angle})")
+                continue
+            if sync:
+                stamped.append((take["take"], res, mch, path))
                 continue
             for k in range(len(res["pieces"])):
                 tc0, p = place(res, k)
@@ -987,7 +1063,15 @@ def build_day(st: Dict[str, str]) -> dict:
         nt = mixer["not_this_shoot"]
         say(f"   {len(nt)} mixer take(s) not from this shoot, left out: "
             + ", ".join(f"{t['take']} ({t['why']}{' ' + t['tc'] if t.get('tc') else ''})" for t in nt))
-    if mics:
+    if sync:
+        mics = stamp(stamped, fd, shift, origin, origin + int(round(length)), st, sec, fps, drop)
+        for t in mixer["not_this_shoot"]:
+            if t["why"] != "not during the cameras":
+                notes.append(f"Mixer take {t['take']} left out: {t['why']}")
+        notes += [f"Mixer take {t['take']} left out: {t['error']}" for t in mixer["takes"] if t["error"]]
+        if not mics:
+            notes.append("No mics from the mixer: only the cameras are synced")
+    elif mics:
         for m in mics:                                  # the multicam ends with its cameras: mics past it are cut there
             m["to_sec"] = min(m["to_sec"], sec(length))
         mics = [m for m in mics if m["to_sec"] > m["from_sec"] and m["to_sec"] > 0]
@@ -1001,7 +1085,7 @@ def build_day(st: Dict[str, str]) -> dict:
            "start_tc": _c.frames_to_tc(origin, fps, drop), "mixer": mixer,
            "atem": [{"input": c["cam"], "path": c["path"], "name": c["name"]} for c in aside],
            "picture_check": check and {k: v for k, v in check.items() if k not in ("atem_used", "inputs_ok", "kept")},
-           "notes": notes, "a1_angle": a1_angle, "punch": punch,
+           "notes": notes, "a1_angle": a1_angle, "punch": punch, "sync_only": sync,
            # the day most clips say they were recorded on (a camera with a wrong clock is outvoted): LPOS's slate by date
            "shoot_date": max(sorted({c.get("date") for c in clips if c.get("date")}),
                              key=lambda d: sum(1 for c in clips if c.get("date") == d), default=None)}
@@ -1017,7 +1101,9 @@ def build_day(st: Dict[str, str]) -> dict:
         day["same_layout"] = (all(had.get(clip_key(p["path"]), p["angle"]) == p["angle"] for p in pics if not p.get("punch"))
                               and (redo.day.get("punch") or {}).get("angle") == (punch or {}).get("angle"))
     cams_all = day.pop("camera_audio")
-    if not mics:
+    if sync and not mics:
+        day["audio_source"], day["sound_levels"] = "camera", {}
+    elif not mics:
         if sound is None:                                # the mixer's takes gave nothing usable after all
             sound = pick_sound([{**c} for c in clips], ffmpeg, fd, notes, False)
         picked = [c for c in cams_all if c["path"] in sound["paths"]]
@@ -1047,7 +1133,7 @@ def main(argv: List[str]) -> int:
         json.dump(day, open(out, "w", encoding="utf-8"), indent=1)
         say(f"Multicam '{day['multicam']}' (made by the morning Build): {day['length_sec'] / 60:.1f} min, "
             f"angles {day['angles']}; {len(day['recordings'])} recording(s)")
-        say(f"   audio: " + (f"{len(day['mics'])} mic piece(s) from the mixer" if day["audio_source"] == "wav"
+        say("   audio: the cameras' own" if not day["mics"] else f"   audio: " + (f"{len(day['mics'])} mic piece(s) from the mixer" if day["audio_source"] == "wav"
                              else f"{day['mics'][0]['angle']}'s own sound"))
         for n in day["notes"]:
             say(f"   ⚠ {n}")
