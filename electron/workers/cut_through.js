@@ -1282,11 +1282,11 @@ function createCutThrough(opts) {
   /**
    * Bring a background shoot into the Resolve project that's open, to build it there: its run folder, and the
    * camera roles and cut rules it was planned with. Nothing is transcribed or planned again. A project with no
-   * run folder yet gets the one the shoot's files are in.
+   * run folder yet, or one saved on a drive that isn't there, gets the one the shoot's files are in.
    */
   async function moveShoot({ label, project, to, building = false } = {}) {
     if (project === to) return;
-    if (to && to === s.project && !settings().runFolder) {
+    if (to && to === s.project && !(settings().runFolder && fs.existsSync(settings().runFolder))) {
       const folder = ((((getPrefs() || {}).cutThrough || {}).runFolders) || {})[project];
       if (!folder || !fs.existsSync(folder)) throw new Error(`Run folder not found: ${folder || project}`);
       await setRunFolder({ folder });

@@ -802,10 +802,10 @@ function CutThroughPage({ connected }) {
     }
   }
 
-  async function chooseRunFolder() {
+  async function chooseRunFolder(key = 'folder') {
     const picked = await window.dialogAPI.pickFolder();
     if (!picked || picked.canceled) return;
-    await call('folder', () => api.setRunFolder({ folder: picked.folderPath }));
+    await call(typeof key === 'string' ? key : 'folder', () => api.setRunFolder({ folder: picked.folderPath }));
   }
 
   function commitLabel() {
@@ -1443,6 +1443,7 @@ function CutThroughPage({ connected }) {
             onStop={() => call('overnight', () => api.headlessStop())}
             onApprove={() => call('overnight', () => api.headlessApprove({ label: shootIt.label }))}
             onBuild={() => shootAct.build(shootIt)}
+            onChooseRunFolder={() => chooseRunFolder('overnight')}
             onLoadVideos={() => selectShoot(shootIt)}
             onStepByStep={() => shootAct.stepByStep(shootIt)}
             onRedo={async (videos) => {

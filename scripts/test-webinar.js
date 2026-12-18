@@ -217,10 +217,23 @@ json.dump({"label": label, "multicam": label, "fps": day["fps"], "frame_sec": da
   assert.strictEqual(fs.readFileSync(path.join(run, 'words_Ben.json'), 'utf8'), wordsAt);
   console.log('✓ a script instead of slides; start over; Redo refused; a failed import says so');
 
+  // built into another project whose saved run folder isn't there (a drive not connected): it takes the shoot's
+  prefs.cutThrough.runFolders = { ...prefs.cutThrough.runFolders, Q: path.join(TMP, 'gone') };
+  c.onProject('Q');
+  await sleep(30);
+  c.headlessBuildAll({ labels: ['Scripted'], project: 'Q' });
+  while (c.snapshot().buildAll) await sleep(20);
+  assert.ok(it('Scripted').built.ok, it('Scripted').built.error);
+  assert.deepStrictEqual([it('Scripted').project, prefs.cutThrough.runFolders.Q], ['Q', runs]);
+  c.onProject('P');
+  await sleep(30);
+  console.log('✓ Build into a project whose run folder is on a drive that is not there');
+
+  c.headlessAdd({ folder: src, webinar: { files: [one, two] }, label: 'Again', project: 'P' });
   fs.rmSync(two);
-  c.headlessRun({ label: 'Scripted', restart: true });
+  c.headlessRun({ label: 'Again' });
   await c.headlessWhenIdle();
-  assert.ok(it('Scripted').status === 'failed' && /not found/.test(it('Scripted').error), it('Scripted').error);
+  assert.ok(it('Again').status === 'failed' && /not found/.test(it('Again').error), it('Again').error);
   fs.rmSync(TMP, { recursive: true, force: true });
   console.log('all passed');
   process.exit(0);

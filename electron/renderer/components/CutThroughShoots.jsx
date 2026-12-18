@@ -715,7 +715,7 @@ function ctsStageDetail(it, k, buildAll) {
 
 const CTS_STATE_WORD = { done: 'Done', run: 'Working', need: 'Needs you', fail: 'Stopped', wait: 'Not yet' };
 
-function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack, onRun, onStartOver, onStop, onApprove, onBuild, onStepByStep, onLoadVideos, onRedo, onFinish, onRemove }) {
+function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack, onRun, onStartOver, onStop, onApprove, onBuild, onChooseRunFolder, onStepByStep, onLoadVideos, onRedo, onFinish, onRemove }) {
   const [redo, setRedo] = React.useState(null);              // the videos picked to redo, by name (null = not picking)
   const running = Boolean(headless && headless.running);
   const cur = headless && headless.current;
@@ -764,7 +764,8 @@ function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack
           <button type="button" className={`btn ${built ? 'ghost' : 'primary'}`} disabled={busy || !here} title={elsewhere}
             onClick={onBuild}>{built ? 'Build again' : project ? `Build in ${project}` : 'Build'}</button>
         )}
-        {!held && !buildAll && !it.built && <CtMenu items={[{ label: 'Start over', disabled: busy && !running, onClick: onStartOver }]} />}
+        {!held && !buildAll && <CtMenu items={[!it.built && { label: 'Start over', disabled: busy && !running, onClick: onStartOver },
+          !(it.built && it.built.ok) && project && onChooseRunFolder && { label: `Choose run folder for ${project}`, disabled: busy, onClick: onChooseRunFolder }]} />}
       </div>
       {error && <div className="notice error">{error}</div>}
 
