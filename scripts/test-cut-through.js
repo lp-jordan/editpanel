@@ -168,7 +168,7 @@ fs.mkdirSync(FAKE_PIPELINE, { recursive: true });
     { mc: 'mc', angle: 'Camera 1', start: 0, end: 226, src_in: 0, src_out: 226 },          // ends "…warm and"
     { mc: 'mc', angle: 'Camera 1', start: 226, end: 340, src_in: 311, src_out: 425 } ] };
   const m2 = checkTimeline({ timeline: tl2, words, multicam: 'mc' }).markers;
-  assert.ok(m2.some((m) => m.name.includes('Joins mid-sentence') && /"…[^"]*warm and" and "clean[^"]*…"/.test(m.note)), JSON.stringify(m2));
+  assert.ok(m2.some((m) => m.name.includes('Joins mid-sentence') && /make sense across this cut\? \d+ words were taken out here\.$/.test(m.note)), JSON.stringify(m2));
   const tl3 = { name: 'T3', fps: 24, start_frame: 0, start_tc: '01:00:00:00', pieces: [
     { mc: 'mc', angle: 'Camera 1', start: 0, end: 141, src_in: 0, src_out: 141 },
     { mc: 'mc', angle: 'Camera 1', start: 141, end: 300, src_in: 141, src_out: 300 } ] };

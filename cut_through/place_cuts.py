@@ -820,11 +820,9 @@ def main(argv) -> None:
         if r["why"].startswith("pause"):
             continue
         if "retake" in r["why"]:
-            said = (r.get("said") or "").strip()
             mark(r["from"], "Yellow", "Retake replaced",
                  "Listen: an earlier take was cut out here and a later one kept. Check the kept take is the better one."
-                 + (f" Why: {r['reason']}" if r.get("reason") else "")
-                 + (f" Removed: \"{said[:120]}\"" if said else ""))
+                 + (f" Why: {r['reason']}" if r.get("reason") else ""))
         else:
             # a real repeat taken out: its own colour, so repeats can be seen (or hidden) as a group
             gone = [w for w in W if r["from"] <= (w["s"] + w["e"]) / 2 < r["to"]]

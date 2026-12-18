@@ -129,10 +129,8 @@ function checkTimeline({ timeline, words: wordsFile, kind = 'solo', multicam = n
     if (left && right) {
       const removed = b.src_in > a.src_out ? all.slice(lowerBound(all, a.src_out), lowerBound(all, b.src_in)) : [];
       const content = removed.filter((w) => !isFiller(w)).length;
-      const before = a.words.slice(-6);
-      const after = b.words.slice(0, 6);
       if (!endsSentence(left) && content >= 3) {
-        add(at, 'Yellow', 'Joins mid-sentence', `Listen: does the sentence still make sense across this cut? ${content} words were taken out between "…${quote(before)}" and "${quote(after)}…".`);
+        add(at, 'Yellow', 'Joins mid-sentence', `Listen: does the sentence still make sense across this cut? ${content} words were taken out here.`);
       }
       for (let n = 3; n >= 1; n--) {
         const l = a.words.slice(-n).map((w) => norm(w.w));
@@ -201,14 +199,14 @@ function checkTimeline({ timeline, words: wordsFile, kind = 'solo', multicam = n
     const lead = rec(firstSeg, w.s);
     if (lead > edgeMax) add(0, 'Yellow', 'Silence at the head', `Trim the start: ${sec(lead)} s of silence before the first word.`, firstSeg === segs[0] ? trim(firstSeg.src_in, w.s - HEAD) : null);
     const prev = all[all.indexOf(w) - 1];
-    if (prev && !endsSentence(prev) && startsLower(w)) add(rec(firstSeg, w.s), 'Yellow', 'Starts mid-sentence', `Listen: the video opens partway through a sentence ("${quote(firstSeg.words.slice(0, 6))}…"). Start earlier, or at a cleaner opening.`);
+    if (prev && !endsSentence(prev) && startsLower(w)) add(rec(firstSeg, w.s), 'Yellow', 'Starts mid-sentence', 'Listen: the video opens partway through a sentence. Start earlier, or at a cleaner opening.');
   }
   if (lastSeg) {
     const w = lastSeg.words[lastSeg.words.length - 1];
     const end = Math.max(...pieces.map((p) => p.end)) - t0;
     const tail = end - rec(lastSeg, w.e);
     if (tail > edgeMax) add(rec(lastSeg, w.e), 'Yellow', 'Silence at the tail', `Trim the end: ${sec(tail)} s of silence after the last word.`, lastSeg === segs[segs.length - 1] ? trim(w.e + TAIL, lastSeg.src_out) : null);
-    if (!endsSentence(w)) add(rec(lastSeg, w.s), 'Red', 'Ends mid-sentence', `Listen: the video stops before the sentence finishes ("…${quote(lastSeg.words.slice(-6))}"). Run it on to the end of the sentence, or end on an earlier one.`);
+    if (!endsSentence(w)) add(rec(lastSeg, w.s), 'Red', 'Ends mid-sentence', 'Listen: the video stops before the sentence finishes. Run it on to the end of the sentence, or end on an earlier one.');
   }
 
   // ── flash shots ── (a sliver of source with no words between two cuts: take it out)
