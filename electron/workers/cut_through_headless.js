@@ -327,6 +327,12 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
     if (lockedBy(it)) throw new Error(`${it.label}: ${lockedBy(it)} is still running`);
   }
 
+  /** Saved but not there (a drive not connected) is said as such: the page's button is Choose run folder either way. */
+  function noRunFolder(project) {
+    const dir = eng.runFolderOf ? eng.runFolderOf(project) : null;
+    return dir ? `Run folder not reachable: ${dir} — connect the drive, or choose run folder again` : `Choose a run folder for ${project} first`;
+  }
+
   /** One run: a folder, its label, the project whose run folder its files are in, and Prep/Plan settings. */
   function add({ folder, label, project, roles = {}, ltcChannel = 7, shiftFrames = 0, delivery = '', direction = '', waitForIngest = true,
     waitForCards = false, syncOnly = false, webinar = null } = {}) {
@@ -338,7 +344,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
     const dir = String(folder || '').trim();
     if (!dir || !fs.existsSync(dir)) throw new Error('Pick the shoot folder');
     if (!project) throw new Error('Open a Resolve project first');   // only for the run folder: Build decides where it goes
-    if (!eng.hasRunFolder(project)) throw new Error(`Choose a run folder for ${project} first`);
+    if (!eng.hasRunFolder(project)) throw new Error(noRunFolder(project));
     const name = eng.sanitizeLabel(label || path.basename(dir));
     if (!name) throw new Error('Give the run a label');
     if (q.items.some((it) => it.label === name && (it.project === project || !(it.built && it.built.ok)))) throw new Error(`${name} is already in the list`);
@@ -435,7 +441,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
     if (!building) guardFree(it);                   // Build itself brings it in
     if (it.built && it.built.ok) throw new Error(`${it.label} is already built in ${it.project}`);
     if (it.status === 'planning') throw new Error(`${it.label}'s plans aren't back yet — move it once they are`);
-    if (!eng.hasRunFolder(to)) throw new Error(`Choose a run folder for ${to} first`);
+    if (!eng.hasRunFolder(to)) throw new Error(noRunFolder(to));
     if (find(label, to)) throw new Error(`${label} is already in the list for ${to}`);
     moveFiles(it, to);
     it.project = to;

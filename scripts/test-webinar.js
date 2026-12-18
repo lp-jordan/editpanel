@@ -160,6 +160,11 @@ json.dump({"label": label, "multicam": label, "fps": day["fps"], "frame_sec": da
   assert.throws(() => c.headlessAdd({ folder: src, webinar: { files: [] }, label: 'X', project: 'P' }), /Pick the recording/);
   assert.throws(() => c.headlessAdd({ folder: src, webinar: { files: [path.join(src, 'no.wav')] }, label: 'X', project: 'P' }), /not found/);
   assert.throws(() => c.headlessAdd({ folder: src, webinar: { files: [one], script: pdf }, label: 'X', project: 'P' }), /PDF|Word/i);
+  // a saved run folder whose drive isn't connected: said as such, and the page offers Choose run folder
+  prefs.cutThrough.runFolders.P = path.join(TMP, 'gone');
+  assert.strictEqual(c.snapshot().settings.runFolderFound, false);
+  assert.throws(() => c.headlessAdd({ folder: src, webinar: { files: [one] }, label: 'X', project: 'P' }), /Run folder not reachable: .*gone/);
+  prefs.cutThrough.runFolders.P = runs;
   c.headlessAdd({ folder: src, webinar: { files: [one, two] }, label: 'Ben', project: 'P', direction: 'Keep the questions' });
   c.headlessRun();
   await c.headlessWhenIdle();

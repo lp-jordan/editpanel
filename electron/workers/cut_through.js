@@ -334,6 +334,7 @@ function createCutThrough(opts) {
       // this Resolve project's data folder (chosen on the page, no default: see needRunFolder);
       // until it's chosen, earlier runs are still read from the old shared location
       runFolder,
+      runFolderFound: Boolean(runFolder && existsQuick(runFolder)),   // saved but its drive not connected: the page offers Choose again
       filesDir: runFolder || p.filesDir || filesDir,
       // the key itself never goes to the renderer
       claudeKey: claudeKey() ? (p.anthropicKey ? `saved …${p.anthropicKey.slice(-4)}` : 'from ANTHROPIC_API_KEY') : null,
@@ -3178,6 +3179,7 @@ function createCutThrough(opts) {
         const dir = (p.runFolders || {})[name];
         return Boolean(dir && fs.existsSync(dir));
       },
+      runFolderOf: (name) => (((getPrefs() || {}).cutThrough || {}).runFolders || {})[name] || null,
       runDirOf: (it) => {
         const dir = (((getPrefs() || {}).cutThrough || {}).runFolders || {})[it.project];
         return dir ? path.join(dir, folderName(it.project), it.label) : null;

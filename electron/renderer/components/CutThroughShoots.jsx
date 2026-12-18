@@ -391,7 +391,7 @@ function CtsIconButton({ icon, label, onClick, disabled, primary, small, active,
   );
 }
 
-function CtNewShoot({ project, runFolder, onChooseRunFolder, onAdd, onBack, onMulticam, error: addError }) {
+function CtNewShoot({ project, runFolder, runFolderFound = true, onChooseRunFolder, onAdd, onBack, onMulticam, error: addError }) {
   const api = window.cutThroughAPI;
   const [folder, setFolder] = React.useState('');
   const [scan, setScan] = React.useState(null);
@@ -476,7 +476,7 @@ function CtNewShoot({ project, runFolder, onChooseRunFolder, onAdd, onBack, onMu
   ] : [];
   // speaker rows → the run's roles: mixer channel → the camera on that person
   const roles = usual || !hasConvo ? {} : Object.fromEntries(speakers.filter((s) => s.track && s.track !== 'none').map((s) => [s.track, s.cam]));
-  const ready = Boolean(scan && (!webinar || recs.length) && label && project && runFolder);
+  const ready = Boolean(scan && (!webinar || recs.length) && label && project && runFolder && runFolderFound);
   const soloTracks = known ? [...new Set(probe.takes.filter((t) => t.kind === 'solo' && (t.timecode || probe.other === 0)).flatMap((t) => t.live))].sort((a, b) => a - b) : [];
   return (
     <div className="cts-page cts-narrow">
@@ -660,9 +660,10 @@ function CtNewShoot({ project, runFolder, onChooseRunFolder, onAdd, onBack, onMu
       {addError && <div className="notice error">{addError}</div>}
       <div className="cts-foot">
         <span className="dim cts-grow">
-          {!project ? 'Open a Resolve project first' : !runFolder ? `No run folder for ${project}` : ''}
+          {!project ? 'Open a Resolve project first' : !runFolder ? `No run folder for ${project}`
+            : !runFolderFound ? `Run folder not reachable: ${runFolder}` : ''}
         </span>
-        {project && !runFolder && <button type="button" className="btn ghost" onClick={onChooseRunFolder}>Choose run folder</button>}
+        {project && (!runFolder || !runFolderFound) && <button type="button" className="btn ghost" onClick={onChooseRunFolder}>Choose run folder</button>}
         <button type="button" className="btn primary" disabled={!ready || (probing && make === 'full')}
           onClick={() => onAdd(webinar ? { folder, webinar: { files: recs, script }, label, project, direction, waitForIngest: false } : { folder, label, project, syncOnly, roles: syncOnly ? {} : roles, ltcChannel: ltc, shiftFrames: Number(shift) || 0,
             delivery: hasSolo && !syncOnly ? delivery : '', direction: syncOnly ? '' : direction,

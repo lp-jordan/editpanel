@@ -1424,7 +1424,7 @@ function CutThroughPage({ connected }) {
           onOpenSettings={() => { setView('classic'); openSettingsAtKey(); }} />
         {errors.setup && <div className="notice error">{errors.setup}</div>}
         {view === 'new' ? (
-          <CtNewShoot project={ct.project} runFolder={runFolder} error={errors.overnight}
+          <CtNewShoot project={ct.project} runFolder={runFolder} runFolderFound={ct.settings.runFolderFound !== false} error={errors.overnight}
             onChooseRunFolder={chooseRunFolder}
             onBack={() => setView('shoots')}
             onMulticam={() => { setView('classic'); setPickerOpen(true); if (!ct.multicamsLoading) call('multicams', () => api.listMulticams()); }}
