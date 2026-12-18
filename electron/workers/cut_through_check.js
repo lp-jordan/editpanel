@@ -114,7 +114,7 @@ function checkTimeline({ timeline, words: wordsFile, kind = 'solo', multicam = n
             : { trim: [b, Math.min(Math.ceil(w.e) + 2, next ? Math.floor(next.s) - 1 : Infinity)] };
         }
         add(rec(g, b), isFiller(w) ? 'Yellow' : 'Red', 'Word cut off',
-          `"${String(w.w).trim()}" — ${side === 'in' ? 'start' : 'end'} cut by ${Math.round(missing)} fr`, fix);
+          `Listen: the ${side === 'in' ? 'start' : 'end'} of "${String(w.w).trim()}" is chopped off here (${Math.round(missing)} frames missing). Extend the clip so the whole word plays, or cut the word out.`, fix);
       }
     }
   }
@@ -132,13 +132,13 @@ function checkTimeline({ timeline, words: wordsFile, kind = 'solo', multicam = n
       const before = a.words.slice(-6);
       const after = b.words.slice(0, 6);
       if (!endsSentence(left) && content >= 3) {
-        add(at, 'Yellow', 'Joins mid-sentence', `…${quote(before)} ‖ ${quote(after)}… (${content} words removed)`);
+        add(at, 'Yellow', 'Joins mid-sentence', `Listen: does the sentence still make sense across this cut? ${content} words were taken out between "…${quote(before)}" and "${quote(after)}…".`);
       }
       for (let n = 3; n >= 1; n--) {
         const l = a.words.slice(-n).map((w) => norm(w.w));
         const r = b.words.slice(0, n).map((w) => norm(w.w));
         if (l.length === n && r.length === n && l.every((x, i) => x && x === r[i]) && !l.every((x) => FILLERS.has(x))) {
-          add(at, 'Purple', 'Repeat at the cut', `"${quote(a.words.slice(-n))}" on both sides`);
+          add(at, 'Purple', 'Repeat at the cut', `Listen: "${quote(a.words.slice(-n))}" is said just before and just after this cut. Trim one of them.`);
           break;
         }
       }
@@ -149,7 +149,7 @@ function checkTimeline({ timeline, words: wordsFile, kind = 'solo', multicam = n
         const t1 = a.src_out - left.e > after + 1 ? trim(left.e + after, a.src_out) : null;
         const t2 = right.s - b.src_in > airBefore + 1 ? trim(b.src_in, right.s - airBefore) : null;
         const fix = t1 || t2 ? { trims: [t1, t2].filter(Boolean).map((t) => t.trim) } : null;
-        add(at, 'Yellow', 'Gap at the cut', `${sec(gap)} s with no words across the cut`, fix);
+        add(at, 'Yellow', 'Gap at the cut', `Listen: ${sec(gap)} s of silence across this cut. Tighten it unless the pause is wanted.`, fix);
       }
     }
   }
@@ -161,12 +161,12 @@ function checkTimeline({ timeline, words: wordsFile, kind = 'solo', multicam = n
       const p = ws[i - 1];
       const w = ws[i];
       const gap = w.s - p.e;
-      if (gap > pauseMax) add(rec(g, p.e), 'Yellow', 'Pause kept', `${sec(gap)} s after "${String(p.w).trim()}"`, trim(p.e + airAfter + (isBeat(p) ? BEAT : 0), w.s - airBefore));
+      if (gap > pauseMax) add(rec(g, p.e), 'Yellow', 'Pause kept', `Listen: a ${sec(gap)} s pause after "${String(p.w).trim()}". Tighten it unless the pause is wanted.`, trim(p.e + airAfter + (isBeat(p) ? BEAT : 0), w.s - airBefore));
       // one marker per run ("go go go go" is one thing to look at)
       if (norm(p.w) && norm(p.w) === norm(w.w) && !isFiller(w) && gap < fps * 0.6 && !(i >= 2 && norm(ws[i - 2].w) === norm(p.w))) {
         let n = i + 1;
         while (n < ws.length && norm(ws[n].w) === norm(p.w)) n += 1;
-        add(rec(g, p.s), 'Purple', 'Repeated word', `"${quote(ws.slice(i - 1, n))}"`);
+        add(rec(g, p.s), 'Purple', 'Repeated word', `Listen: "${quote(ws.slice(i - 1, n))}" — remove the extra word unless it's said for emphasis.`);
       }
     }
     // cue phrases: on the stretch's words in order
@@ -183,13 +183,13 @@ function checkTimeline({ timeline, words: wordsFile, kind = 'solo', multicam = n
       }
     }
     for (const c of cues) {
-      add(rec(g, ws[Math.min(c.at, ws.length - 1)].s), 'Red', 'Cue kept', `"${c.text}" — a cue to redo, not part of the talk`);
+      add(rec(g, ws[Math.min(c.at, ws.length - 1)].s), 'Red', 'Cue kept', `Cut this out: "${c.text}" is the speaker asking to redo the line, not part of the talk.`);
     }
     // loud stretches with no words
     for (const u of wordsFile.unheard || []) {
       const lo = Math.max(u.s, g.src_in);
       const hi = Math.min(u.e, g.src_out);
-      if (hi - lo >= 6) add(rec(g, lo), 'Yellow', 'Sound, no words', `${sec(hi - lo)} s of sound with no words (mumble or off-camera talk?)`);
+      if (hi - lo >= 6) add(rec(g, lo), 'Yellow', 'Sound, no words', `Listen: ${sec(hi - lo)} s of sound with no words (mumbling or someone off camera?). Cut it if it isn't wanted.`);
     }
   }
 
@@ -199,16 +199,16 @@ function checkTimeline({ timeline, words: wordsFile, kind = 'solo', multicam = n
   if (firstSeg) {
     const w = firstSeg.words[0];
     const lead = rec(firstSeg, w.s);
-    if (lead > edgeMax) add(0, 'Yellow', 'Silence at the head', `${sec(lead)} s before the first word`, firstSeg === segs[0] ? trim(firstSeg.src_in, w.s - HEAD) : null);
+    if (lead > edgeMax) add(0, 'Yellow', 'Silence at the head', `Trim the start: ${sec(lead)} s of silence before the first word.`, firstSeg === segs[0] ? trim(firstSeg.src_in, w.s - HEAD) : null);
     const prev = all[all.indexOf(w) - 1];
-    if (prev && !endsSentence(prev) && startsLower(w)) add(rec(firstSeg, w.s), 'Yellow', 'Starts mid-sentence', `opens on "${quote(firstSeg.words.slice(0, 6))}…"`);
+    if (prev && !endsSentence(prev) && startsLower(w)) add(rec(firstSeg, w.s), 'Yellow', 'Starts mid-sentence', `Listen: the video opens partway through a sentence ("${quote(firstSeg.words.slice(0, 6))}…"). Start earlier, or at a cleaner opening.`);
   }
   if (lastSeg) {
     const w = lastSeg.words[lastSeg.words.length - 1];
     const end = Math.max(...pieces.map((p) => p.end)) - t0;
     const tail = end - rec(lastSeg, w.e);
-    if (tail > edgeMax) add(rec(lastSeg, w.e), 'Yellow', 'Silence at the tail', `${sec(tail)} s after the last word`, lastSeg === segs[segs.length - 1] ? trim(w.e + TAIL, lastSeg.src_out) : null);
-    if (!endsSentence(w)) add(rec(lastSeg, w.s), 'Red', 'Ends mid-sentence', `ends on "…${quote(lastSeg.words.slice(-6))}"`);
+    if (tail > edgeMax) add(rec(lastSeg, w.e), 'Yellow', 'Silence at the tail', `Trim the end: ${sec(tail)} s of silence after the last word.`, lastSeg === segs[segs.length - 1] ? trim(w.e + TAIL, lastSeg.src_out) : null);
+    if (!endsSentence(w)) add(rec(lastSeg, w.s), 'Red', 'Ends mid-sentence', `Listen: the video stops before the sentence finishes ("…${quote(lastSeg.words.slice(-6))}"). Run it on to the end of the sentence, or end on an earlier one.`);
   }
 
   // ── flash shots ── (a sliver of source with no words between two cuts: take it out)
@@ -216,7 +216,7 @@ function checkTimeline({ timeline, words: wordsFile, kind = 'solo', multicam = n
     if (p.end - p.start >= Math.round(fps / 2)) continue;
     const g = segs.find((x) => x.src_in <= p.src_in && p.src_out <= x.src_out);
     const sliver = g && !g.words.length && g.src_out - g.src_in < Math.round(fps / 2);
-    add(p.start - t0, 'Yellow', 'Flash shot', `${p.angle} for ${p.end - p.start} fr`, sliver ? trim(g.src_in, g.src_out) : null);
+    add(p.start - t0, 'Yellow', 'Flash shot', `Look: ${p.angle} is on screen for only ${p.end - p.start} frames between two cuts. Remove it or hold it longer.`, sliver ? trim(g.src_in, g.src_out) : null);
   }
 
   // one marker per frame: merge, red wins

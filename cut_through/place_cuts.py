@@ -822,7 +822,9 @@ def main(argv) -> None:
         if "retake" in r["why"]:
             said = (r.get("said") or "").strip()
             mark(r["from"], "Yellow", "Retake replaced",
-                 (r.get("reason") or "an earlier take") + (f" — removed: {said[:120]}" if said else ""))
+                 "Listen: an earlier take was cut out here and a later one kept. Check the kept take is the better one."
+                 + (f" Why: {r['reason']}" if r.get("reason") else "")
+                 + (f" Removed: \"{said[:120]}\"" if said else ""))
         else:
             # a real repeat taken out: its own colour, so repeats can be seen (or hidden) as a group
             gone = [w for w in W if r["from"] <= (w["s"] + w["e"]) / 2 < r["to"]]
@@ -831,19 +833,19 @@ def main(argv) -> None:
                 before = norm(W[k - 1]["w"]) if k else ""
                 after = norm(W[k + len(gone)]["w"]) if k + len(gone) < len(W) else ""
                 if norm(gone[0]["w"]) in (before, after) or norm(gone[-1]["w"]) in (before, after):
-                    mark(r["from"], "Purple", "Repeat removed", f"\"{' '.join(w['w'].strip() for w in gone)}\" taken out — keep it if the repeat was deliberate")
+                    mark(r["from"], "Purple", "Repeat removed", f"Listen: a repeated \"{' '.join(w['w'].strip() for w in gone)}\" was taken out. Put it back if the repeat was deliberate.")
         # a cut inside a kept word (aligned times, 1 fr of slack) — Jordan, 2026-11-06: say which
         # word, in plain words; nothing when the cut sits in the gap between words
         cut_in = [w for w in W if w["s"] + 1 < r["from"] < w["e"] - 1 or w["s"] + 1 < r["to"] < w["e"] - 1]
         for w in cut_in[:1]:
-            mark(r["from"], "Red", "Word cut off", f"The cut goes through \"{w['w'].strip()}\" — listen")
+            mark(r["from"], "Red", "Word cut off", f"Listen: the cut goes through \"{w['w'].strip()}\". Make sure the whole word plays.")
         if LV and not cut_in and r["from"] > start:      # the head trim has nothing kept before it
             lv_b = sorted(lvl(f) for f in range(r["from"] - 48, r["from"]) if sound(f))
             lv_a = sorted(lvl(f) for f in range(r["to"], r["to"] + 48) if sound(f))
             if len(lv_b) >= 6 and len(lv_a) >= 6:
                 jump = lv_a[len(lv_a) // 2] - lv_b[len(lv_b) // 2]
                 if abs(jump) >= 10:
-                    mark(r["from"], "Yellow", "Volume jump", f"{'Louder' if jump > 0 else 'Quieter'} by {abs(jump):.0f} dB after the cut")
+                    mark(r["from"], "Yellow", "Volume jump", f"Listen: the sound gets {abs(jump):.0f} dB {'louder' if jump > 0 else 'quieter'} after this cut. Even out the levels.")
     # a clipped word only matters where a removal follows it (elsewhere the audio plays on untouched).
     # Pause trims are cut in the quiet, so they never clip a word: on Bill's stage talk they made
     # 37 of 40 markers, all noise (Jordan, 2026-11-05).
@@ -851,7 +853,7 @@ def main(argv) -> None:
     for w in W:
         if ("e0" in w and not removed(int(w["s"])) and any(a <= w["s"] < b for a, b in kept)
                 and any(0 <= r["from"] - w["e"] <= 12 for r in cuts)):
-            mark(w["e"], "Yellow", "Clipped word", f"\"{w['w'].strip()}\" ends right at a cut, where it went quiet — listen for the tail")
+            mark(w["e"], "Yellow", "Clipped word", f"Listen: \"{w['w'].strip()}\" ends right at a cut. Make sure its last sound isn't chopped off.")
     for x in (given or {}).get("review") or []:
         if start <= x["frame"] < end:
             mark(x["frame"], "Red", "Check", x["note"])
@@ -863,7 +865,7 @@ def main(argv) -> None:
             c["color"] = "Red" if "Red" in (c["color"], m["color"]) else c["color"]
             if m["name"] not in c["name"]:
                 c["name"] += " + " + m["name"]
-            c["note"] += " / " + m["note"]
+            c["note"] += "\n" + m["note"]
         else:
             combined.append(dict(m))
     markers = combined

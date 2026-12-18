@@ -153,12 +153,12 @@ fs.mkdirSync(FAKE_PIPELINE, { recursive: true });
     { mc: 'mc', angle: 'Camera 1', start: 1340, end: 1420, src_in: 520, src_out: 600 } ] };
   const { markers, data } = checkTimeline({ timeline: tl, words, multicam: 'mc' });
   const at = (name) => markers.filter((m) => m.name.split(' + ').includes(name));
-  assert.ok(at('Word cut off').some((m) => m.color === 'Red' && /"The" — end cut by 5 fr/.test(m.note) && m.frame === 135), JSON.stringify(markers));
+  assert.ok(at('Word cut off').some((m) => m.color === 'Red' && /end of "The" is chopped off here \(5 frames missing\)/.test(m.note) && m.frame === 135), JSON.stringify(markers));
   assert.ok(at('Cue kept').length === 1 && at('Cue kept')[0].color === 'Red', 'cue');
   assert.ok(at('Sound, no words').length === 1, 'unheard');
   assert.ok(at('Flash shot').length === 1 && at('Flash shot')[0].frame === 135, 'flash');
   assert.ok(at('Ends mid-sentence').length === 1, 'ends mid-sentence ("deep")');
-  assert.ok(at('Pause kept').length === 1 && /1\.3 s after "day\."/.test(at('Pause kept')[0].note), JSON.stringify(at('Pause kept')));
+  assert.ok(at('Pause kept').length === 1 && /1\.3 s pause after "day\."/.test(at('Pause kept')[0].note), JSON.stringify(at('Pause kept')));
   assert.ok(at('Gap at the cut').length === 1 && /1\.5 s/.test(at('Gap at the cut')[0].note), 'gap at the cut');
   assert.strictEqual(data.joins, 2);                                                     // angle changes are not joins
   assert.ok(markers.every((m) => /^01:00:\d\d:\d\d$/.test(m.tc)));
@@ -168,7 +168,7 @@ fs.mkdirSync(FAKE_PIPELINE, { recursive: true });
     { mc: 'mc', angle: 'Camera 1', start: 0, end: 226, src_in: 0, src_out: 226 },          // ends "…warm and"
     { mc: 'mc', angle: 'Camera 1', start: 226, end: 340, src_in: 311, src_out: 425 } ] };
   const m2 = checkTimeline({ timeline: tl2, words, multicam: 'mc' }).markers;
-  assert.ok(m2.some((m) => m.name.includes('Joins mid-sentence') && /warm and ‖ clean/.test(m.note)), JSON.stringify(m2));
+  assert.ok(m2.some((m) => m.name.includes('Joins mid-sentence') && /"…[^"]*warm and" and "clean[^"]*…"/.test(m.note)), JSON.stringify(m2));
   const tl3 = { name: 'T3', fps: 24, start_frame: 0, start_tc: '01:00:00:00', pieces: [
     { mc: 'mc', angle: 'Camera 1', start: 0, end: 141, src_in: 0, src_out: 141 },
     { mc: 'mc', angle: 'Camera 1', start: 141, end: 300, src_in: 141, src_out: 300 } ] };
