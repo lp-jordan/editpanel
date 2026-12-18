@@ -68,9 +68,11 @@ with tempfile.TemporaryDirectory() as d:
     sk = day["mixer"]["takes"][0]["skips"]
     check("skip reported", len(sk) == 1 and abs(sk[0]["lost_sec"] - 144 * float(FD)) < 0.02, sk)
 
-    # no ROLES: Camera 1's own sound
-    r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), f"FOLDER={shoot}", "LABEL=T2",
-                        f"OUT_DIR={out}", "PUNCH=0"], capture_output=True, text=True)
+    # no ROLES and no live mic on the speaker tracks: Prep stops, unless camera sound was picked
+    t2 = [sys.executable, os.path.join(CT, "prepare_folder.py"), f"FOLDER={shoot}", "LABEL=T2", f"OUT_DIR={out}", "PUNCH=0"]
+    r = subprocess.run(t2, capture_output=True, text=True)
+    check("no usable mic: stops", r.returncode != 0 and "Copy the mixer's audio" in r.stdout, r.stdout[-400:])
+    r = subprocess.run(t2 + ["NO_MIXER=camera"], capture_output=True, text=True)
     day2 = json.load(open(os.path.join(out, "day_T2.json")))
     check("no roles → camera audio", day2["audio_source"] == "camera" and day2["mics"][0]["angle"] == "Camera 1")
 
@@ -99,7 +101,7 @@ with tempfile.TemporaryDirectory() as d:
     ltc.write_wav(os.path.join(good, "07IP7.WAV"), code)
     ltc.write_wav(os.path.join(good, "02MIC2.WAV"), 0.1 * np.sin(np.arange(len(code)) / 10.0))
     out = os.path.join(d, "run")
-    r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), f"FOLDER={shoot}", "LABEL=L1",
+    r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), "NO_MIXER=camera", f"FOLDER={shoot}", "LABEL=L1",
                         f"OUT_DIR={out}", "PUNCH=0", "ROLES=2=Camera 1", "LTC_CHANNEL=5", "PICTURE_CHECK=0"], capture_output=True, text=True)
     print(r.stdout[-1500:])
     check("layout: ran", r.returncode == 0, r.stderr[-800:])
@@ -145,7 +147,7 @@ with tempfile.TemporaryDirectory() as d:
     frames_clip(os.path.join(shoot, "4K", "B CAM", "b.mov"), sc[1][24:624], "10:00:00:14")   # right
     frames_clip(os.path.join(shoot, "4K", "C CAM", "c.mov"), sc[3][100:700], "10:00:08:18")  # true 10:00:03:18
     out = os.path.join(d, "run")
-    r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), f"FOLDER={shoot}", "LABEL=P1",
+    r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), "NO_MIXER=camera", f"FOLDER={shoot}", "LABEL=P1",
                         f"OUT_DIR={out}", "PUNCH=0"], capture_output=True, text=True)
     print(r.stdout[-1500:])
     check("picture: ran", r.returncode == 0, r.stderr[-800:])
@@ -191,7 +193,7 @@ with tempfile.TemporaryDirectory() as d:
         ltc.write_wav(os.path.join(dd, "04MIC4.WAV"), v[: len(code)])
         ltc.write_wav(os.path.join(dd, "01MIC1.WAV"), 0.05 * np.sin(np.arange(len(code)) / 7.0))
     out = os.path.join(d, "run")
-    r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), f"FOLDER={shoot}", "LABEL=S1",
+    r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), "NO_MIXER=camera", f"FOLDER={shoot}", "LABEL=S1",
                         f"OUT_DIR={out}", "PUNCH=0", "SPEAKERS=4=Camera 1"], capture_output=True, text=True)
     print(r.stdout[-1500:])
     check("sound: ran", r.returncode == 0, r.stderr[-800:])
@@ -222,7 +224,14 @@ with tempfile.TemporaryDirectory() as d:
     frames_clip(os.path.join(shoot, "4K", "A CAM", "a.mov"), one[:1800], "09:59:55:00")           # true 10:00:00:00
     frames_clip(os.path.join(shoot, "4K", "B CAM", "b.mov"), two[:1800], "10:00:00:00", room)     # right
     out = os.path.join(d, "run")
-    cmd = [sys.executable, os.path.join(CT, "prepare_folder.py"), f"FOLDER={shoot}", "LABEL=N1", f"OUT_DIR={out}", "PUNCH=0"]
+    bare = [sys.executable, os.path.join(CT, "prepare_folder.py"), f"FOLDER={shoot}", "LABEL=N1", f"OUT_DIR={out}", "PUNCH=0"]
+    # Shoemaker 2026-12-18: the mixer's files weren't copied in — Prep stops unless told what to use
+    r = subprocess.run(bare, capture_output=True, text=True)
+    check("no mixer, nothing picked: stops", r.returncode != 0 and "No mixer audio in the folder" in r.stdout
+          and not os.path.exists(os.path.join(out, "day_N1.json")), r.stdout[-400:])
+    r = subprocess.run(bare + ["NO_MIXER=atem"], capture_output=True, text=True)
+    check("no mixer, ATEM mix picked: ran", r.returncode == 0, r.stdout[-400:])
+    cmd = bare + ["NO_MIXER=camera"]
     r = subprocess.run(cmd, capture_output=True, text=True)
     print(r.stdout[-1800:])
     check("no mixer: ran", r.returncode == 0, r.stderr[-800:])
@@ -238,6 +247,8 @@ with tempfile.TemporaryDirectory() as d:
     day = json.load(open(os.path.join(out, "day_N1.json")))
     check("no ATEM: Camera 2, the first with sound", [m["angle"] for m in day["mics"]] == ["Camera 2"], day["mics"])
     check("no ATEM: says Camera 1 is silent", any("Camera 1: no sound" in x for x in day["notes"]), day["notes"])
+    r = subprocess.run(bare + ["NO_MIXER=atem"], capture_output=True, text=True)
+    check("no ATEM, ATEM mix picked: stops", r.returncode != 0 and "no ATEM recording with sound" in r.stdout, r.stdout[-400:])
     os.remove(os.path.join(shoot, "4K", "B CAM", "b.mov"))
     r = subprocess.run(cmd, capture_output=True, text=True)
     check("all silent: stops and says so", r.returncode != 0 or "No sound" in r.stdout, r.stdout[-300:])
@@ -262,7 +273,7 @@ with tempfile.TemporaryDirectory() as d:
         ltc.write_wav(os.path.join(shoot, "CQ-MT003", f"0{ch}MIC{ch}.WAV"), np.concatenate([x[4 * SR: 54 * SR], x[60 * SR: 118 * SR]]))
         ltc.write_wav(os.path.join(shoot, "CQ-MT001", f"0{ch}MIC{ch}.WAV"), talk(70 + ch, 60)[: 60 * SR])
     out = os.path.join(d, "run")
-    r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), f"FOLDER={shoot}", "LABEL=P1", f"OUT_DIR={out}"],
+    r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), "NO_MIXER=camera", f"FOLDER={shoot}", "LABEL=P1", f"OUT_DIR={out}"],
                        capture_output=True, text=True)
     print(r.stdout[-2200:])
     check("no LTC: ran", r.returncode == 0, r.stderr[-800:])
@@ -287,7 +298,7 @@ with tempfile.TemporaryDirectory() as d:
         amp = np.where(sec_turn == mine, 30, 6)
         pic = np.clip(pic + (rng.normal(size=pic.shape) * amp.reshape(-1, *([1] * (pic.ndim - 1)))), 0, 255).astype(np.uint8)
         frames_clip(os.path.join(shoot, "Sess", f"CAM {i}", f"Sess CAM {i} 01.mp4"), pic, "10:00:00:00", mix)
-    r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), f"FOLDER={shoot}", "LABEL=P1", f"OUT_DIR={out}"],
+    r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), "NO_MIXER=camera", f"FOLDER={shoot}", "LABEL=P1", f"OUT_DIR={out}"],
                        capture_output=True, text=True)
     check("who is who: ran", r.returncode == 0, r.stderr[-800:])
     day = json.load(open(os.path.join(out, "day_P1.json")))
@@ -322,7 +333,7 @@ with tempfile.TemporaryDirectory() as d:
         frames_clip(os.path.join(shoot, "4K", "B CAM", f"b{k}.mov"), pics[k, 2], tc.replace(":10", ":00") if k == 1 else "10:02:00:00")
         frames_clip(os.path.join(shoot, "4K", "D CAM", f"d{k}.mov"), scene(100 * k + 9, n), tc.replace(":10", ":00"))
     out, out2 = os.path.join(d, "run"), os.path.join(d, "run2")
-    subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), f"FOLDER={shoot}", "LABEL=R1", f"OUT_DIR={out}"], capture_output=True, text=True)
+    subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), "NO_MIXER=camera", f"FOLDER={shoot}", "LABEL=R1", f"OUT_DIR={out}"], capture_output=True, text=True)
     first = json.load(open(os.path.join(out, "day_R1.json")))
     was = {os.path.basename(p["path"]): p for p in first["picture_clips"]}
     at = [int(round(was[f"b{k}.mov"]["from_sec"] / float(FD))) for k in (1, 2)]
@@ -338,7 +349,7 @@ with tempfile.TemporaryDirectory() as d:
     json.dump({"day": first, "videos": [{"from": at[1] + 240, "to": at[1] + 1200, "name": "A1 redo", "code": "A1"}]}, open(redo, "w"))
 
     def again():
-        r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), f"FOLDER={shoot}", "LABEL=R2", f"OUT_DIR={out2}", f"REDO={redo}"],
+        r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), "NO_MIXER=camera", f"FOLDER={shoot}", "LABEL=R2", f"OUT_DIR={out2}", f"REDO={redo}"],
                            capture_output=True, text=True)
         check("redo: ran", r.returncode == 0, r.stdout[-900:] + r.stderr[-800:])
         day = json.load(open(os.path.join(out2, "day_R2.json")))
@@ -370,7 +381,7 @@ with tempfile.TemporaryDirectory() as d:
     check("redo: the rest didn't move", all(now[k]["start_tc"] == was[k]["start_tc"] for k in now if k in was))
     check("redo: both people have their close-up", set(day["mixer"]["takes"][0]["roles"].values()) == {"Camera 2", "Camera 3"}, day["mixer"]["takes"])
     json.dump({"day": first, "videos": [{"from": 10 ** 6, "to": 10 ** 6 + 900, "name": "x"}]}, open(redo, "w"))
-    r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), f"FOLDER={shoot}", "LABEL=R2", f"OUT_DIR={out2}", f"REDO={redo}"], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), "NO_MIXER=camera", f"FOLDER={shoot}", "LABEL=R2", f"OUT_DIR={out2}", f"REDO={redo}"], capture_output=True, text=True)
     check("redo: no clips for it: says so", r.returncode != 0, r.stdout[-300:])
 
 with tempfile.TemporaryDirectory() as d:
@@ -387,7 +398,7 @@ with tempfile.TemporaryDirectory() as d:
                 frames_clip(os.path.join(shoot, "4K", f"{'ABCD'[i - 1]} CAM", f"{'abcd'[i - 1]}{k}.mov"), pic, card)
 
     def prep(label, *more):
-        r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), f"FOLDER={shoot}", f"LABEL={label}", f"OUT_DIR={out}", "PUNCH=0",
+        r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), "NO_MIXER=camera", f"FOLDER={shoot}", f"LABEL={label}", f"OUT_DIR={out}", "PUNCH=0",
                             "SOUND_CHECK=0", *more], capture_output=True, text=True)
         f = os.path.join(out, f"day_{label}.json")
         check(f"fill: {label} ran", os.path.isfile(f), r.stdout[-900:] + r.stderr[-800:])

@@ -335,7 +335,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
 
   /** One run: a folder, its label, the project whose run folder its files are in, and Prep/Plan settings. */
   function add({ folder, label, project, roles = {}, ltcChannel = 7, shiftFrames = 0, delivery = '', direction = '', waitForIngest = true,
-    waitForCards = false, syncOnly = false, webinar = null } = {}) {
+    waitForCards = false, syncOnly = false, webinar = null, noMixer = '' } = {}) {
     const files = webinar ? (webinar.files || []).map((f) => String(f || '').trim()).filter(Boolean) : [];
     if (webinar && !files.length) throw new Error('Pick the recording');
     const lost = files.find((f) => !fs.existsSync(f));
@@ -358,6 +358,8 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
       // started from card ingest (step 6): wait for that copy to finish, not for 10 quiet minutes
       waitForCards: Boolean(waitForCards),
       ...(syncOnly && !webinar ? { syncOnly: true } : {}),
+      // no mixer audio in the folder: what Prep may use instead (else it stops)
+      ...(!syncOnly && !webinar && ['atem', 'camera'].includes(noMixer) ? { noMixer } : {}),
       ...(webinar ? { webinar: { files, script: webinar.script ? String(webinar.script) : null } } : {}),
       status: 'queued', phase: null, done: {}, error: null, result: null, addedAt: now() };
     eng.saveHeadless(name, it);

@@ -1395,7 +1395,7 @@ function createCutThrough(opts) {
   function saveHeadless(label, it) {
     const p = (getPrefs() || {}).cutThrough || {};
     const keep = { folder: it.folder, project: it.project, roles: it.roles || {}, ltcChannel: it.ltcChannel || 7, shiftFrames: it.shiftFrames || 0,
-      ...(it.syncOnly ? { syncOnly: true } : {}), ...(it.webinar ? { webinar: it.webinar } : {}) };
+      ...(it.syncOnly ? { syncOnly: true } : {}), ...(it.webinar ? { webinar: it.webinar } : {}), ...(it.noMixer ? { noMixer: it.noMixer } : {}) };
     setPrefs({ cutThrough: { ...p, headlessRuns: { ...(p.headlessRuns || {}), [label]: keep } } });
   }
 
@@ -1419,7 +1419,7 @@ function createCutThrough(opts) {
       const args = hs.webinar ? [path.join(pipelineDir, script), `SOURCES=${sources}`, `LABEL=${s.label}`, `OUT_DIR=${runDir()}`,
         `PROJECT=${s.project || ''}`, ...(ffmpegPath ? [`FFMPEG=${ffmpegPath}`] : [])] : [path.join(pipelineDir, script), `FOLDER=${s.mc}`, `LABEL=${s.label}`, `OUT_DIR=${runDir()}`,
         `MC=${s.label}`, `ROLES=${roles}`, `LTC_CHANNEL=${hs.ltcChannel || 7}`, `AUDIO_SHIFT_FRAMES=${hs.shiftFrames || 0}`,
-        `PROJECT=${s.project || ''}`, ...(hs.syncOnly ? ['SYNC_ONLY=1'] : []), ...(fs.existsSync(redoFile) ? [`REDO=${redoFile}`] : []), ...(ffmpegPath ? [`FFMPEG=${ffmpegPath}`] : [])];
+        `PROJECT=${s.project || ''}`, ...(hs.syncOnly ? ['SYNC_ONLY=1'] : []), ...(hs.noMixer ? [`NO_MIXER=${hs.noMixer}`] : []), ...(fs.existsSync(redoFile) ? [`REDO=${redoFile}`] : []), ...(ffmpegPath ? [`FFMPEG=${ffmpegPath}`] : [])];
       st.progress = { phase: hs.webinar ? 'Reading the recording' : 'Reading the shoot folder', phaseAt: Date.now(), bar: null };
       const res = await runChild('prep', wxPython, args, {
         onLine: (line) => {
