@@ -409,7 +409,7 @@ function CtNewShoot({ project, runFolder, runFolderFound = true, onChooseRunFold
   const [direction, setDirection] = React.useState('');
   const [start, setStart] = React.useState('now');
   const [make, setMake] = React.useState('full');            // full cut / sync only / webinar
-  const [noMixer, setNoMixer] = React.useState('');           // no mixer audio: 'atem' / 'camera' (else Prep stops)
+  const [noMixer, setNoMixer] = React.useState('');           // 'camera': a camera's own sound will do (else Prep stops without mixer or ATEM audio)
   const syncOnly = make === 'sync';
   const webinar = make === 'webinar';
   const [recs, setRecs] = React.useState([]);                // the webinar's files, in the folder's order
@@ -454,7 +454,7 @@ function CtNewShoot({ project, runFolder, runFolderFound = true, onChooseRunFold
   const known = probe && !probe.failed;
   // what the mixer holds decides what's asked: speakers only for conversations, delivery only for solos
   const hasConvo = !known || probe.convo > 0;
-  // a full cut with no mixer audio for this shoot (not copied in yet?): Prep stops unless told what to use instead
+  // a full cut with no mixer audio for this shoot (not copied in yet?): the ATEM's mix is used, else a camera's sound if picked
   const mixerMissing = Boolean(scan && make === 'full' && (!scan.takes || (known && probe.shoot === 0)));
   const hasSolo = !known || probe.solo > 0 || mixerMissing;      // no mixer: one track, cut as a solo
   const mixerLine = !scan || !scan.takes ? 'No mixer takes'
@@ -480,7 +480,7 @@ function CtNewShoot({ project, runFolder, runFolderFound = true, onChooseRunFold
   ] : [];
   // speaker rows → the run's roles: mixer channel → the camera on that person
   const roles = usual || !hasConvo ? {} : Object.fromEntries(speakers.filter((s) => s.track && s.track !== 'none').map((s) => [s.track, s.cam]));
-  const audioPicked = !mixerMissing || noMixer || start === 'ingest';
+  const audioPicked = !mixerMissing || atem.length > 0 || noMixer || start === 'ingest';
   const ready = Boolean(scan && (!webinar || recs.length) && label && project && runFolder && runFolderFound && audioPicked);
   const soloTracks = known ? [...new Set(probe.takes.filter((t) => t.kind === 'solo' && (t.timecode || probe.other === 0)).flatMap((t) => t.live))].sort((a, b) => a - b) : [];
   return (
@@ -565,14 +565,10 @@ function CtNewShoot({ project, runFolder, runFolderFound = true, onChooseRunFold
               <h3 className="cts-h">4 · Audio</h3>
               <div className="cts-line">
                 <span className="cts-line-what">Mixer</span>
-                <span className="cts-line-detail">No mixer audio</span>
+                <span className="cts-line-detail">{atem.length > 0 && !noMixer ? 'No mixer audio · ATEM mix, no separate mics' : 'No mixer audio'}</span>
                 <span className="cts-tag is-warn">Missing</span>
               </div>
               <div className="cts-choice">
-                {atem.length > 0 && (
-                  <button type="button" className={`cts-choice-btn${noMixer === 'atem' ? ' is-on' : ''}`} aria-pressed={noMixer === 'atem'}
-                    onClick={() => setNoMixer(noMixer === 'atem' ? '' : 'atem')}>Use the ATEM mix</button>
-                )}
                 <button type="button" className={`cts-choice-btn${noMixer === 'camera' ? ' is-on' : ''}`} aria-pressed={noMixer === 'camera'}
                   onClick={() => setNoMixer(noMixer === 'camera' ? '' : 'camera')}>Use camera sound</button>
               </div>
@@ -637,10 +633,6 @@ function CtNewShoot({ project, runFolder, runFolderFound = true, onChooseRunFold
               )}
               {mixerMissing && (
                 <div className="cts-choice">
-                  {atem.length > 0 && (
-                    <button type="button" className={`cts-choice-btn${noMixer === 'atem' ? ' is-on' : ''}`} aria-pressed={noMixer === 'atem'}
-                      onClick={() => setNoMixer(noMixer === 'atem' ? '' : 'atem')}>Use the ATEM mix</button>
-                  )}
                   <button type="button" className={`cts-choice-btn${noMixer === 'camera' ? ' is-on' : ''}`} aria-pressed={noMixer === 'camera'}
                     onClick={() => setNoMixer(noMixer === 'camera' ? '' : 'camera')}>Use camera sound</button>
                 </div>
@@ -696,7 +688,7 @@ function CtNewShoot({ project, runFolder, runFolderFound = true, onChooseRunFold
         <span className="dim cts-grow">
           {!project ? 'Open a Resolve project first' : !runFolder ? `No run folder for ${project}`
             : !runFolderFound ? `Run folder not reachable: ${runFolder}`
-              : !audioPicked ? 'No mixer audio: copy it in, or pick what to use' : ''}
+              : !audioPicked ? 'No mixer or ATEM audio: copy it in, or use camera sound' : ''}
         </span>
         {project && (!runFolder || !runFolderFound) && <button type="button" className="btn ghost" onClick={onChooseRunFolder}>Choose run folder</button>}
         <button type="button" className="btn primary" disabled={!ready || (probing && make === 'full')}

@@ -358,8 +358,8 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
       // started from card ingest (step 6): wait for that copy to finish, not for 10 quiet minutes
       waitForCards: Boolean(waitForCards),
       ...(syncOnly && !webinar ? { syncOnly: true } : {}),
-      // no mixer audio in the folder: what Prep may use instead (else it stops)
-      ...(!syncOnly && !webinar && ['atem', 'camera'].includes(noMixer) ? { noMixer } : {}),
+      // no mixer or ATEM audio: Prep may use a camera's own sound (else it stops)
+      ...(!syncOnly && !webinar && noMixer === 'camera' ? { noMixer } : {}),
       ...(webinar ? { webinar: { files, script: webinar.script ? String(webinar.script) : null } } : {}),
       status: 'queued', phase: null, done: {}, error: null, result: null, addedAt: now() };
     eng.saveHeadless(name, it);

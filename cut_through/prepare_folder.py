@@ -59,12 +59,12 @@ Settings (globals, or key=value on the command line):
   REDO     a redo_<LABEL>.json (EditPanel's Redo): only these videos of an earlier run of this folder. Its clips
            stay exactly where that run put them (both multicams use the same media pool clips), files added to
            the folder since are placed as usual, and everything outside the videos is left out.
-  NO_MIXER  what to use when the folder has no mixer audio for this shoot. Unset (default): Prep stops — the
-           mixer's files weren't copied in (Shoemaker 2026-12-18: a full cut from the ATEM mix ruined every
-           conversation). atem = the ATEM's recording only (one track for everyone); camera = the ATEM's, else a camera's.
-No mixer mics (and NO_MIXER set): the day's audio is the first of these that has sound (pick_sound): the ATEM's
-recording on the slate angle (the mix everyone was on), Camera 1, then the other cameras (not with NO_MIXER=atem).
-A silent camera is never used.
+  NO_MIXER  camera = with no mixer audio and no sound on the ATEM's recording, use a camera's own sound (the rare
+           shoot recorded that way). Unset (default): Prep stops there. Shoemaker 2026-12-17: Prep ran before the
+           mixer's and the ATEM's files were copied in, and cut from B CAM's sound.
+No mixer mics: the day's audio is the ATEM's recording on the slate angle (the mix everyone was on), with a note
+that there are no separate mics; with NO_MIXER=camera, else Camera 1, then the other cameras (pick_sound). With no
+cards the ATEM's inputs are the cameras, and Camera 1 carries the mix. A silent camera is never used.
 
 Run with the transcription pack's Python (ltc.py needs numpy):
     python prepare_folder.py FOLDER="D:\\Shoots\\Session" LABEL=Session OUT_DIR="…" ROLES="1=Camera 2"
@@ -648,28 +648,24 @@ def atem_lead(slate: List[dict], clips: List[dict], ffmpeg: str, fd: Fraction):
     return (int(round(statistics.median(lags))), True) if lags else (ATEM_LEAD, False)
 
 
-def no_mixer(st: Dict[str, str], takes: List[dict], mixer: dict) -> str:
-    """No mixer mics for this shoot: what NO_MIXER allows ("atem" / "camera"), or stop and say why."""
-    allow = (st.get("NO_MIXER") or "").strip().lower()
-    if allow in ("atem", "camera"):
-        return allow
+def no_mixer_why(takes: List[dict], mixer: dict) -> str:
+    """Why there are no mixer mics for this shoot."""
     if not takes:
-        why = "No mixer audio in the folder"
-    else:
-        gone = mixer["not_this_shoot"] + [{"take": t["take"], "why": t["error"]} for t in mixer["takes"] if t.get("error")]
-        why = ("None of the mixer's takes can be used (" + "; ".join(f"{g['take']}: {g['why']}" for g in gone[:4])
-               + (" …" if len(gone) > 4 else "") + ")") if gone else "No live mic on the mixer's takes"
-    raise RuntimeError(f"{why}. Copy the mixer's audio into the shoot folder, then Start over. "
-                       "If the sound really is only on the ATEM or a camera, start a new cut-through and pick that under Audio")
+        return "No mixer audio in the folder"
+    gone = mixer["not_this_shoot"] + [{"take": t["take"], "why": t["error"]} for t in mixer["takes"] if t.get("error")]
+    if not gone:
+        return "No live mic on the mixer's takes"
+    return ("None of the mixer's takes can be used (" + "; ".join(f"{g['take']}: {g['why']}" for g in gone[:4])
+            + (" …" if len(gone) > 4 else "") + ")")
 
 
-def pick_sound(clips: List[dict], ffmpeg: str, fd: Fraction, notes: List[str], cards: bool, atem_only: bool = False) -> dict:
+def pick_sound(clips: List[dict], ffmpeg: str, fd: Fraction, notes: List[str], cards: bool, why: str, camera_ok: bool) -> dict:
     """No mixer mics: which clips' own sound the day uses → {angle cam, paths, levels}. Moves the ATEM's slate
-    clips, in place, so their sound is in step with the cameras' picture. atem_only: the ATEM's recording or nothing."""
+    clips, in place, so their sound is in step with the cameras' picture. Only the ATEM's recording, unless camera_ok."""
     import sound_check
     groups: Dict[tuple, List[dict]] = {}
     for c in clips:
-        if c["audio"] and (c["atem"] or not atem_only):
+        if c["audio"] and (c["atem"] or camera_ok):
             groups.setdefault((c["cam"], bool(c["atem"])), []).append(c)
     # cards: the ATEM's mix first. The ATEM alone: every input carries the same mix, so Camera 1 as ever
     order = sorted(groups, key=lambda g: (not (cards and g == (6, True)), g[0] == 6, g[0]))
@@ -682,10 +678,15 @@ def pick_sound(clips: List[dict], ffmpeg: str, fd: Fraction, notes: List[str], c
             break
     silent = [a for a, db in levels.items() if db < SILENT_DB]
     if got is None:
+        if not camera_ok:
+            raise RuntimeError(f"{why}, and no sound from the ATEM's recording. Copy the audio into the shoot folder, then Start over. "
+                               "If it's only on a camera, start a new cut-through and pick Use camera sound")
         raise RuntimeError("No sound: no mixer mics, and " + (", ".join(f"{a} is silent ({levels[a]:.0f} dB)" for a in silent)
-                                                              or ("no ATEM recording with sound" if atem_only else "no camera clip has an audio track")))
+                                                              or "no camera clip has an audio track"))
     if silent:
         notes.append(f"{', '.join(silent)}: no sound recorded (silent)")
+    if got[1]:
+        notes.append(f"{why}: cut from the ATEM's mix, one track for everyone, no separate mics. A conversation needs the mixer's files")
     if cards and got == (6, True):
         move, lags = atem_lead(groups[got], clips, ffmpeg, fd)
         for a in groups[got]:
@@ -1033,8 +1034,9 @@ def build_day(st: Dict[str, str]) -> dict:
     heard = [t["take"] for t in mixer["takes"] if t.get("placed_by") == "sound"]
     if heard:
         notes.append(f"No timecode on mixer take{'s' if len(heard) > 1 else ''} {', '.join(heard)}: placed by sound in the ATEM's recording")
-    allow = None if sync or any(r[3] for r in readings) else no_mixer(st, takes, mixer)
-    sound = pick_sound(clips, ffmpeg, fd, notes, bool(cards), allow == "atem") if allow else None
+    camera_ok = (st.get("NO_MIXER") or "").strip().lower() == "camera"
+    sound = None if sync or any(r[3] for r in readings) else pick_sound(
+        clips, ffmpeg, fd, notes, bool(cards), no_mixer_why(takes, mixer), camera_ok)
     origin = min(c["in_f"] for c in clips)
 
     def sec(frames) -> float:
@@ -1160,8 +1162,7 @@ def build_day(st: Dict[str, str]) -> dict:
         day["audio_source"], day["sound_levels"] = "camera", {}
     elif not mics:
         if sound is None:                                # the mixer's takes gave nothing usable after all
-            allow = no_mixer(st, takes, mixer)
-            sound = pick_sound([{**c} for c in clips], ffmpeg, fd, notes, False, allow == "atem")
+            sound = pick_sound([{**c} for c in clips], ffmpeg, fd, notes, False, no_mixer_why(takes, mixer), camera_ok)
         picked = [c for c in cams_all if c["path"] in sound["paths"]]
         day["mics"], day["audio_source"], day["sound_levels"] = picked, "camera", sound["levels"]
         heard = _c.merge_spans([(m["from_sec"], m["to_sec"]) for m in picked], 0)

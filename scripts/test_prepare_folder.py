@@ -71,7 +71,7 @@ with tempfile.TemporaryDirectory() as d:
     # no ROLES and no live mic on the speaker tracks: Prep stops, unless camera sound was picked
     t2 = [sys.executable, os.path.join(CT, "prepare_folder.py"), f"FOLDER={shoot}", "LABEL=T2", f"OUT_DIR={out}", "PUNCH=0"]
     r = subprocess.run(t2, capture_output=True, text=True)
-    check("no usable mic: stops", r.returncode != 0 and "Copy the mixer's audio" in r.stdout, r.stdout[-400:])
+    check("no usable mic: stops", r.returncode != 0 and "Copy the audio into the shoot folder" in r.stdout, r.stdout[-400:])
     r = subprocess.run(t2 + ["NO_MIXER=camera"], capture_output=True, text=True)
     day2 = json.load(open(os.path.join(out, "day_T2.json")))
     check("no roles → camera audio", day2["audio_source"] == "camera" and day2["mics"][0]["angle"] == "Camera 1")
@@ -193,7 +193,7 @@ with tempfile.TemporaryDirectory() as d:
         ltc.write_wav(os.path.join(dd, "04MIC4.WAV"), v[: len(code)])
         ltc.write_wav(os.path.join(dd, "01MIC1.WAV"), 0.05 * np.sin(np.arange(len(code)) / 7.0))
     out = os.path.join(d, "run")
-    r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), "NO_MIXER=camera", f"FOLDER={shoot}", "LABEL=S1",
+    r = subprocess.run([sys.executable, os.path.join(CT, "prepare_folder.py"), f"FOLDER={shoot}", "LABEL=S1",
                         f"OUT_DIR={out}", "PUNCH=0", "SPEAKERS=4=Camera 1"], capture_output=True, text=True)
     print(r.stdout[-1500:])
     check("sound: ran", r.returncode == 0, r.stderr[-800:])
@@ -225,17 +225,12 @@ with tempfile.TemporaryDirectory() as d:
     frames_clip(os.path.join(shoot, "4K", "B CAM", "b.mov"), two[:1800], "10:00:00:00", room)     # right
     out = os.path.join(d, "run")
     bare = [sys.executable, os.path.join(CT, "prepare_folder.py"), f"FOLDER={shoot}", "LABEL=N1", f"OUT_DIR={out}", "PUNCH=0"]
-    # Shoemaker 2026-12-18: the mixer's files weren't copied in — Prep stops unless told what to use
-    r = subprocess.run(bare, capture_output=True, text=True)
-    check("no mixer, nothing picked: stops", r.returncode != 0 and "No mixer audio in the folder" in r.stdout
-          and not os.path.exists(os.path.join(out, "day_N1.json")), r.stdout[-400:])
-    r = subprocess.run(bare + ["NO_MIXER=atem"], capture_output=True, text=True)
-    check("no mixer, ATEM mix picked: ran", r.returncode == 0, r.stdout[-400:])
     cmd = bare + ["NO_MIXER=camera"]
-    r = subprocess.run(cmd, capture_output=True, text=True)
+    r = subprocess.run(bare, capture_output=True, text=True)            # the ATEM's mix needs no picking
     print(r.stdout[-1800:])
     check("no mixer: ran", r.returncode == 0, r.stderr[-800:])
     day = json.load(open(os.path.join(out, "day_N1.json")))
+    check("no mixer: warns there are no separate mics", any("no separate mics" in x for x in day["notes"]), day["notes"])
     pics = {os.path.basename(p["path"]): p for p in day["picture_clips"]}
     check("no mixer: the ATEM's mix, not silent Camera 1", [m["angle"] for m in day["mics"]] == ["Camera 6"]
           and day["audio_source"] == "camera", day["mics"])
@@ -247,8 +242,11 @@ with tempfile.TemporaryDirectory() as d:
     day = json.load(open(os.path.join(out, "day_N1.json")))
     check("no ATEM: Camera 2, the first with sound", [m["angle"] for m in day["mics"]] == ["Camera 2"], day["mics"])
     check("no ATEM: says Camera 1 is silent", any("Camera 1: no sound" in x for x in day["notes"]), day["notes"])
-    r = subprocess.run(bare + ["NO_MIXER=atem"], capture_output=True, text=True)
-    check("no ATEM, ATEM mix picked: stops", r.returncode != 0 and "no ATEM recording with sound" in r.stdout, r.stdout[-400:])
+    # Shoemaker 2026-12-17: neither the mixer's nor the ATEM's files copied in: stops, unless camera sound was picked
+    os.remove(os.path.join(out, "day_N1.json"))
+    r = subprocess.run(bare, capture_output=True, text=True)
+    check("no mixer, no ATEM: stops", r.returncode != 0 and "no sound from the ATEM" in r.stdout
+          and not os.path.exists(os.path.join(out, "day_N1.json")), r.stdout[-400:])
     os.remove(os.path.join(shoot, "4K", "B CAM", "b.mov"))
     r = subprocess.run(cmd, capture_output=True, text=True)
     check("all silent: stops and says so", r.returncode != 0 or "No sound" in r.stdout, r.stdout[-300:])
