@@ -20,11 +20,13 @@ const narrationLib = require('./cut_through_narration');
 const PHASES = ['wait', 'prep', 'transcribe', 'videos', 'plan'];
 const SYNC_PHASES = ['wait', 'prep'];   // Sync only: the editor cuts by hand, so nothing is transcribed or planned
 // a webinar (it.webinar = { files, script }) has every phase: 'videos' finds its slides, or the script's chapters
-const phasesOf = (it) => (it.syncOnly ? SYNC_PHASES : PHASES);
+// Add new footage (it.more.scan): the folder's videos are found again from the first run's words, then the editor picks
+const SCAN_PHASES = ['wait', 'prep', 'videos'];
+const phasesOf = (it) => (it.syncOnly ? SYNC_PHASES : it.more && it.more.scan ? SCAN_PHASES : PHASES);
 const COST_LIMIT_USD = 6;           // a run's batch (one multicam) costing more waits for the editor's OK (Jordan 2026-12-14)
 const BATCH_ASK_MS = 60 * 1000;         // between steps: not more often than this
-const DONE = ['ready', 'approve', 'failed', 'stopped'];   // the run has let go of these
-const KEPT = ['ready', 'approve', 'planning'];            // Run leaves these as they are
+const DONE = ['ready', 'approve', 'pick', 'failed', 'stopped'];   // the run has let go of these
+const KEPT = ['ready', 'approve', 'pick', 'planning'];          // Run leaves these as they are
 /** No connection / Anthropic briefly unavailable: nothing is wrong with the batch. */
 const offline = (err) => Boolean(err) && (err.status === 429 || err.status >= 500
   || /connection error|timed? ?out|ENOTFOUND|ECONN|EAI_AGAIN|fetch failed|network/i.test(err.message || ''));
@@ -33,6 +35,8 @@ const BATCH_LIVE = ['in_progress', 'canceling'];
 
 /** The run waits for the editor (a Plan over the cost limit): not a failure, nothing is lost. */
 class Hold extends Error {}
+/** The run waits for the editor to pick videos (Add new footage). */
+class Pick extends Error {}
 
 const QUIET_MIN = 10;               // the folder must hold still this long before Prep (ingest done)
 const VIDEO_EXTS = new Set(['.mxf', '.mp4', '.mov']);
@@ -141,6 +145,57 @@ function scanFolder(folder) {
   out.recordings.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   out.channels = [...chans].sort((a, b) => a - b);
   return out;
+}
+
+const ATEM_MISS_SEC = 300;          // as prepare_folder.py's
+const ATEM_SAME_SEC = 6;
+
+/** Camera recordings the ATEM has no recording of, by length (they start and stop together; their clocks are often
+ *  hours apart). cards, atem = [{ cam, sec }] → { n, minutes } or null. As prepare_folder.atem_missing. */
+function atemMissing(cards, atem) {
+  const by = (rows) => [...new Set(rows.map((r) => r.cam))].sort((a, b) => a - b).map((n) => rows.filter((r) => r.cam === n).map((r) => r.sec).sort((a, b) => b - a));
+  const recs = by(atem).reduce((a, b) => (b.length > a.length ? b : a), []);
+  let best = null;
+  for (const secs of by(cards)) {
+    const left = [...recs];
+    const missing = [];
+    let held = 0;
+    for (const s of secs) {
+      const m = left.length ? left.reduce((a, b) => (Math.abs(b - s) < Math.abs(a - s) ? b : a)) : null;
+      if (m != null && Math.abs(m - s) <= ATEM_SAME_SEC) { left.splice(left.indexOf(m), 1); held += s; } else if (s >= ATEM_MISS_SEC) missing.push(s);
+    }
+    // the camera that follows the ATEM best says what's missing; level ones: fewer pieces, then the longest
+    const rank = [Math.floor(held / 60), -missing.length, missing.reduce((a, b) => a + b, 0)];
+    const k = best ? rank.findIndex((x, i) => x !== best.rank[i]) : 0;
+    if (held >= ATEM_MISS_SEC && k >= 0 && (!best || rank[k] > best.rank[k])) best = { rank, missing };
+  }
+  return best && best.missing.length ? { n: best.missing.length, minutes: Math.round(best.missing.reduce((a, b) => a + b, 0) / 60) } : null;
+}
+
+/** New cut-through: is an ATEM folder ("<Session> 2") missing? Reads each clip's length with ffmpeg → atemMissing's. */
+async function checkAtem(folder, ffmpeg) {
+  const scan = scanFolder(folder);
+  const clips = [];
+  const root = (rel) => path.join(folder, rel);
+  for (const f of scan.recordings) {
+    if (!VIDEO_EXTS.has(path.extname(f.name).toLowerCase())) continue;
+    const atem = ATEM_FILE_RE.test(f.name);
+    const cam = f.name.split(path.sep).slice(0, -1).map(folderCam).filter((n) => n != null).pop();
+    if (atem || (cam >= 1 && cam <= 4)) clips.push({ file: root(f.name), atem, cam: atem ? Number(ATEM_FILE_RE.exec(f.name)[1]) : cam });
+  }
+  if (!clips.some((c) => c.atem) || !clips.some((c) => !c.atem)) return null;
+  const { execFile } = require('child_process');
+  const read = (c) => new Promise((resolve) => {
+    execFile(ffmpeg, ['-hide_banner', '-i', c.file], { timeout: 60000, windowsHide: true }, (_e, _o, err) => {
+      const d = /Duration:\s*(\d+):(\d+):([\d.]+)/.exec(err || '');
+      if (d) c.sec = Number(d[1]) * 3600 + Number(d[2]) * 60 + Number(d[3]);
+      resolve();
+    });
+  });
+  const todo = [...clips];
+  await Promise.all(Array.from({ length: 4 }, async () => { while (todo.length) await read(todo.shift()); }));
+  const known = clips.filter((c) => c.sec);
+  return atemMissing(known.filter((c) => !c.atem), known.filter((c) => c.atem));
 }
 
 /** One mono WAV channel file: where its samples are and how they're stored. null when unreadable. */
@@ -315,7 +370,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
   const lockedBy = (it) => (eng.lockedBy ? eng.lockedBy(it) : null);
   /** One shoot reached its end in this run: planned, needs an OK, or failed. more = others are still going. */
   function shootDone(it) {
-    if (!onShoot || !['ready', 'approve', 'failed'].includes(it.status)) return;
+    if (!onShoot || !['ready', 'approve', 'pick', 'failed'].includes(it.status)) return;
     try { onShoot(it, q.items.some((x) => x !== it && !x.finishedAt && !DONE.includes(x.status))); } catch (_) { /* never stops the run */ }
   }
   /** A shoot by name; a built one keeps its name in its project, so without a project the unbuilt one is meant. */
@@ -368,6 +423,9 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
     return state();
   }
 
+  /** What Prep needs of the first run's day file to put its clips back where they were. */
+  const redoDay = (day) => Object.fromEntries(['folder', 'start_tc', 'frame_sec', 'angles', 'punch', 'picture_clips', 'picture_check', 'atem'].map((k) => [k, day[k]]));
+
   /** Redo: some of a planned shoot's videos again, as a small shoot of its own, with what's in the footage
    *  folder now (late mixer files, a missing card). videos = their ids or names. The first run and its
    *  timelines stay; the new ones are named "<video> redo". Prep reads redo_<label>.json (prepare_folder.py). */
@@ -402,7 +460,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
     const file = path.join(dirOf(name), `redo_${name}.json`);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, JSON.stringify({ of: it.label, videos: list,
-      day: { folder: day.folder, start_tc: day.start_tc, frame_sec: day.frame_sec, angles: day.angles, punch: day.punch, picture_clips: day.picture_clips, picture_check: day.picture_check } }, null, 1), 'utf8');
+      day: redoDay(day) }, null, 1), 'utf8');
     try {
       add({ ...it, label: name, waitForIngest: false, waitForCards: false });
     } catch (err) {
@@ -413,6 +471,124 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
     made.redo = { of: root, names: list.map((v) => v.name) };
     changed();
     return made.label;
+  }
+
+  const frameOf0 = (day) => Math.round((day.tc_start_sec * day.frame_sec[1]) / day.frame_sec[0]);   // its first frame, on the shoot's clock
+
+  /** The videos of this footage folder that are built (the first run's, its redos', earlier Add new footage), in
+   *  frames on the shoot's clock. */
+  function builtVideos(folder) {
+    const out = [];
+    for (const it of q.items) {
+      if (it.folder !== folder || !(it.built && it.built.ok) || it.syncOnly || it.webinar) continue;
+      const dir = eng.runDirOf(it);
+      const day = dir && readDay(path.join(dir, `day_${it.label}.json`));
+      const v = dir && readDay(path.join(dir, `videos_${it.label}.json`));
+      if (!day || !v) continue;
+      const at = frameOf0(day);
+      for (const x of v.videos || []) out.push({ name: x.name, code: x.code || null, from: x.from + at, to: x.to + at, include: x.include !== false });
+    }
+    return out;
+  }
+
+  /** Add new footage: a built shoot's folder has clips it didn't have (the ATEM's "<Session> 2"). Its videos are
+   *  found again — free: cameras, slate and the first run's words — and the ones not built yet are offered
+   *  (status 'pick'). pickMore then runs only those, as a Redo does. The first run isn't touched. */
+  function more({ label, project } = {}) {
+    const it = find(label, project);
+    if (!it) throw new Error('That shoot is gone from the list');
+    if (!(it.built && it.built.ok)) throw new Error(`${it.label} isn't built yet: use Start over`);
+    if (it.syncOnly || it.webinar || it.redo) throw new Error('Open the shoot it came from');
+    if (q.items.some((x) => x.more && x.more.scan && x.more.of === it.label && x.folder === it.folder)) throw new Error('Its new footage is already being looked at: see the list');
+    const dir = eng.runDirOf(it);
+    const has = (n) => dir && fs.existsSync(path.join(dir, `${n}_${it.label}.json`));
+    const day = has('day') && readDay(path.join(dir, `day_${it.label}.json`));
+    if (!day || !has('words') || !has('videos')) throw new Error(`${it.label}'s run files aren't in ${dir || 'its run folder'}`);
+    const base = eng.sanitizeLabel(`${it.label.slice(0, 40)}_new`);
+    let name = base;
+    for (let k = 2; q.items.some((x) => x.label === name) || fs.existsSync(eng.runDirOf({ ...it, label: name })); k += 1) name = `${base}_${k}`;
+    const to = eng.runDirOf({ ...it, label: name });
+    fs.mkdirSync(to, { recursive: true });
+    fs.writeFileSync(path.join(to, `redo_${name}.json`), JSON.stringify({ of: it.label, scan: true, day: { ...redoDay(day), atem: day.atem || [] } }, null, 1), 'utf8');
+    try {
+      add({ ...it, label: name, waitForIngest: scanFolder(it.folder).copying > 0, waitForCards: false });
+    } catch (err) {
+      fs.rmSync(to, { recursive: true, force: true });
+      throw err;
+    }
+    const made = q.items[q.items.length - 1];
+    made.more = { of: it.label, scan: true, found: null };
+    made.redo = { of: it.label, names: [] };
+    changed();
+    return made.label;
+  }
+
+  /** The scan's Prep is done: the first run's words and the editor's joins, moved onto its frames. */
+  function seedScan(it) {
+    const [from, to] = [eng.runDirOf({ ...it, label: it.more.of }), eng.runDirOf(it)];
+    const old = readDay(path.join(from, `day_${it.more.of}.json`));
+    const words = readDay(path.join(from, `words_${it.more.of}.json`));
+    const vids = readDay(path.join(from, `videos_${it.more.of}.json`));
+    const day = readDay(path.join(to, `day_${it.label}.json`));
+    if (!old || !words || !vids || !day) throw new Error(`${it.more.of}'s run files aren't in ${from}`);
+    const d = frameOf0(old) - frameOf0(day);
+    const put = (n, x) => {
+      const f = path.join(to, `${n}_${it.label}.json`);
+      fs.writeFileSync(f, JSON.stringify(x), 'utf8');
+      return f;
+    };
+    put('words', { ...words, label: it.label, words: (words.words || []).map((w) => ({ ...w, s: w.s + d, e: w.e + d })) });
+    const seed = put('videos', { label: it.label, videos: [], batch: null, offset: vids.offset, firstCode: vids.firstCode || '',
+      joins: (vids.joins || []).map((r) => r.map((x) => x + d)), marks: (vids.marks || []).map((r) => r.map((x) => x + d)) });
+    fs.utimesSync(seed, new Date(0), new Date(0));     // older than the words: Find videos runs
+  }
+
+  /** What the scan found, next to what's built → rows for the editor. state: built | out (left out of the first
+   *  build) | changed (was: the built one it was part of) | new. pick: touches the new footage. */
+  function compareScan(it, snap) {
+    const near = 3 * snap.day.frame_sec[1] / snap.day.frame_sec[0];
+    const at = frameOf0(snap.day);
+    const built = builtVideos(it.folder);
+    const added = (snap.day.added || []).map((c) => ({ from: c.from + at, to: c.to + at }));
+    const over = (a, b) => Math.min(a.to, b.to) - Math.max(a.from, b.from);
+    const fresh_ = (v) => added.some((c) => over(v, c) > near);
+    return snap.videos.videos.map((v) => {
+      const x = { from: v.from + at, to: v.to + at };
+      const row = { name: v.name, code: v.code || null, kind: v.kind, minutes: v.minutes, ...x, pick: false };
+      const same = built.filter((b) => b.code === row.code && Math.abs(b.from - x.from) <= near && Math.abs(b.to - x.to) <= near);
+      if (same.length) return { ...row, state: same.some((b) => b.include) ? 'built' : 'out' };
+      const was = built.filter((b) => b.include && over(b, x) >= (x.to - x.from) / 2).sort((a, b) => over(b, x) - over(a, x))[0];
+      return { ...row, state: was ? 'changed' : 'new', ...(was ? { was: was.name } : {}), pick: fresh_(x) || Boolean(was && fresh_(was)) };
+    });
+  }
+
+  /** The editor picked: only these are synced, transcribed, planned and built. videos = the rows' names. */
+  function pickMore({ label, project, videos = [] } = {}) {
+    const it = find(label, project);
+    if (!it || !it.more) throw new Error('That shoot is gone from the list');
+    if (it.status !== 'pick' || !it.more.found) throw new Error('Nothing to pick');
+    guardFree(it);
+    const rows = it.more.found.filter((v) => videos.includes(v.name));
+    if (!rows.length) throw new Error('Pick the videos to cut');
+    const dir = eng.runDirOf(it);
+    const day = readDay(path.join(eng.runDirOf({ ...it, label: it.more.of }), `day_${it.more.of}.json`));
+    if (!day) throw new Error(`${it.more.of}'s run files aren't in its run folder`);
+    const at = frameOf0(day);
+    const taken = new Set([...builtVideos(it.folder).map((v) => v.name), ...q.items.filter((x) => x !== it && x.folder === it.folder).flatMap((x) => (x.redo ? x.redo.names : []))]);
+    const list = rows.map((v) => {
+      let name = v.name;
+      const base = `${v.name.replace(/ redo(?: \d+)?$/, '')} redo`;
+      for (let k = 1; taken.has(name); k += 1) name = k === 1 ? base : `${base} ${k}`;
+      taken.add(name);
+      return { from: v.from - at, to: v.to - at, name, code: v.code };
+    });
+    fs.writeFileSync(path.join(dir, `redo_${it.label}.json`), JSON.stringify({ of: it.more.of, videos: list, day: redoDay(day) }, null, 1), 'utf8');
+    for (const n of ['day', 'words', 'videos', 'slate']) fs.rmSync(path.join(dir, `${n}_${it.label}.json`), { force: true });   // the scan's own
+    it.more = { of: it.more.of, scan: false };
+    it.redo = { of: it.redo.of, names: list.map((v) => v.name) };
+    Object.assign(it, { status: 'queued', phase: null, error: null, result: null, done: { wait: true } });
+    changed();
+    return it.label;
   }
 
   function remove({ label, project } = {}) {
@@ -491,7 +667,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
     const words = mtime(f.words);
     if (phase === 'transcribe') return Boolean(day && words && words >= day);
     const vids = mtime(f.videos);
-    if (phase === 'videos') return Boolean(words && vids && vids >= words);
+    if (phase === 'videos') return !(it.more && it.more.scan) && Boolean(words && vids && vids >= words);   // a scan ends with its list
     return false;                                     // plan: the engine knows which videos still need it
   }
 
@@ -644,7 +820,8 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
     } else if (phase === 'prep') {
       const before = snap.files && snap.files.day ? readDay(snap.files.day) : null;
       snap = await eng.runPrep({});
-      if (snap.steps.prep.status === 'done') keepTranscript(snap.files, before);
+      const scan = it.more && it.more.scan;
+      if (snap.steps.prep.status === 'done') { if (scan) seedScan(it); else keepTranscript(snap.files, before); }
       it.force = false;
       if (snap.steps.prep.status !== 'done') throw new Error(snap.steps.prep.error || `Prep ${snap.steps.prep.status}`);
       const mixer = (snap.day && snap.day.mixer) || {};
@@ -679,6 +856,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
       if (missed.length) notes.push(`Slide${missed.length === 1 ? '' : 's'} ${missed.join(', ')} not said out loud: in the timeline before`);
       it.result = { ...(it.result || {}), videos: list.length, noCode: 0, notes };
     } else if (phase === 'videos') {
+      if (it.more && it.more.scan && !fs.existsSync(snap.files.words)) seedScan(it);   // stopped right after Prep
       // two slate sources: LPOS's slate log and the Camera 6 read. Either one names the videos; the run
       // stops only when both fail (Jordan 2026-12-14) — renaming every video by hand is worse than Run again
       const notes = [...((it.result && it.result.notes) || [])].filter((x) => !/no slate code|^Slate (log|angle) not read/.test(x));
@@ -720,6 +898,10 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
       const noCode = list.filter((v) => !v.code && !v.fromMarker && !v.marked).length;
       if (noCode) notes.push(`${noCode} recording${noCode === 1 ? '' : 's'} with no slate code: named no-code_1${noCode > 1 ? '…' : ''}`);
       it.result = { ...(it.result || {}), videos: list.length, noCode, notes };
+      if (it.more && it.more.scan) {
+        it.more = { ...it.more, found: compareScan(it, snap) };
+        throw new Pick('Pick the videos to cut');
+      }
     } else {
       // Plan goes as a batch (half price): priced first; over the limit the run waits for an OK
       const todo = ((snap.videos && snap.videos.videos) || []).filter((v) => v.include && !(v.plan && v.plan.status === 'planned'));
@@ -819,6 +1001,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
             it.phase = phase;
           } catch (err) {
             if (stopping) { it.status = 'stopped'; it.error = null; break; }
+            if (err instanceof Pick) { it.status = 'pick'; it.phase = phase; it.error = null; break; }
             if (err instanceof Hold) { it.status = 'approve'; it.phase = phase; it.error = err.message; break; }
             it.status = 'failed';
             it.phase = phase;
@@ -849,6 +1032,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
           const open = q.items.filter((it) => !it.finishedAt);
           onEnded({ total: open.length, ready: open.filter((it) => it.status === 'ready').length,
             failed: open.filter((it) => it.status === 'failed').length,
+            pick: open.filter((it) => it.status === 'pick').map((it) => it.label),
             approve: open.filter((it) => it.status === 'approve').map((it) => ({ label: it.label, estimate: (it.result || {}).estimate })) });
         } catch (_) { /* never stops the run */ }
       }
@@ -863,7 +1047,7 @@ function createHeadless({ eng, getPrefs, setPrefs, emit, onEnded = null, onShoot
     return state();
   }
 
-  return { state, add, remove, finish, move, redo, run, stop, approve, markBuilt, holds, isRunning: () => running, whenIdle: () => runPromise || Promise.resolve() };
+  return { state, add, remove, finish, move, redo, more, pickMore, run, stop, approve, markBuilt, holds, isRunning: () => running, whenIdle: () => runPromise || Promise.resolve() };
 }
 
-module.exports = { createHeadless, scanFolder, probeTakes, wavLevels, PHASES };
+module.exports = { createHeadless, scanFolder, atemMissing, checkAtem, probeTakes, wavLevels, PHASES };

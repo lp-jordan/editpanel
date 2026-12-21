@@ -44,7 +44,7 @@ const videosLib = require('./cut_through_videos');
 const narrationLib = require('./cut_through_narration');
 const slateLib = require('./cut_through_slate');
 const { createQueue } = require('./cut_through_queue');
-const { createHeadless, scanFolder } = require('./cut_through_headless');
+const { createHeadless, scanFolder, checkAtem } = require('./cut_through_headless');
 const { checkTimeline, planTimeline, TAG: CHECK_TAG } = require('./cut_through_check');
 const compare = require('./cut_through_compare');
 const scorer = require('./cut_through_score');
@@ -3320,6 +3320,9 @@ function createCutThrough(opts) {
     headlessFinish: (a) => { headless.finish(a); return snapshot(); },
     headlessMove: async (a) => { await moveShoot(a); return snapshot(); },
     headlessRedo: (a) => { const made = headless.redo(a); return { ...snapshot(), made }; },
+    headlessMore: (a) => { const made = headless.more(a); return { ...snapshot(), made }; },
+    headlessPick: (a) => { const made = headless.pickMore(a); return { ...snapshot(), made }; },
+    checkAtem: ({ folder } = {}) => checkAtem(String(folder || ''), ffmpegPath || 'ffmpeg'),
     headlessRun: ({ label, restart } = {}) => { headless.run({ label, restart }); return snapshot(); },
     headlessStop: () => { headless.stop(); return snapshot(); },
     headlessApprove: (a) => { headless.approve(a); return snapshot(); },

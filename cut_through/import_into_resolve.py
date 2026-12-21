@@ -127,11 +127,18 @@ def untag_all(mp: Any) -> int:
     return n
 
 
+def shared_names(folders: list, wanted: dict) -> set:
+    """Wanted names that another file in the same bins has too."""
+    return {n for f in folders for c in _safe(lambda: f.GetClipList(), []) or [] for n in [_safe(lambda: c.GetName())]
+            if n in wanted and _norm(_safe(lambda: c.GetClipProperty("File Path"), "")) not in wanted[n]}
+
+
 def tag_takes(mp: Any, folders: list, wanted: dict):
-    """Give every clip whose name the FCPXML uses for more than one file a unique name.
+    """Give every clip whose name the FCPXML uses for more than one file a unique name, and one that shares its
+    bin with another file of that name (the ATEM's second folder repeats the first one's file names).
     Returns ({normalized path: unique name}, [(clip, original name)] to put back)."""
     by_path, undo = {}, []
-    multi = {n for n, paths in wanted.items() if len(paths) > 1}
+    multi = {n for n, paths in wanted.items() if len(paths) > 1} | shared_names(folders, wanted)
     if not multi:
         return by_path, undo
     for f in folders:
@@ -222,8 +229,7 @@ def source_bins(mp: Any, wanted: dict):
             notes.append(f"✗ no media pool clip for {n} at the path the multicam uses")
     clash = sorted(set(good) & set(decoy))
     for here in clash:
-        notes.append(f"✗ bin '{here}' holds the right AND another file with the same name "
-                     f"({sorted(set(decoy[here][1]))}) — Resolve may pick the wrong one")
+        notes.append(f"bin '{here}' also holds another file with the same name ({sorted(set(decoy[here][1]))})")
     others = sum(len(v[1]) for k, v in decoy.items() if k not in good)
     if others:
         notes.append(f"left out {others} same-named clip(s) from other recordings/files")
@@ -496,10 +502,14 @@ def main() -> None:
     if any(n_.startswith("✗") for n_ in notes):
         globals()["CHECK_OK"] = False
     opts = {"importSourceClips": False, "sourceClipsFolders": folders}   # timeline name: from the file
+    shared = shared_names(folders, wanted)
     by_path, undo = tag_takes(mp, folders, wanted)
     _TAKES_UNDO.extend(undo)
+    if any(p not in by_path for n_ in shared for p in wanted[n_]):
+        say(f"    ✗ couldn't rename {sorted(shared)} for the import: Resolve may pick the other file of that name")
+        globals()["CHECK_OK"] = False
     if undo:
-        want_n = sum(len(v) for n_, v in wanted.items() if len(v) > 1)
+        want_n = sum(len(v) for n_, v in wanted.items() if len(v) > 1 or n_ in shared)
         say(f"    same-named takes given unique names for the import: {len(by_path)} of {want_n}"
             + ("" if len(by_path) == want_n else " ✗ (the rest may not match)"))
         path = tagged_xml(path, by_path)

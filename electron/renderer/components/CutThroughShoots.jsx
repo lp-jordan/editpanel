@@ -35,7 +35,7 @@ function ctsStages(it, cur, buildAll, prepPhase) {
       else if (it.built && !it.built.ok) st = 'fail';
     } else if (done[ph]) st = 'done';
     else if (live === ph) st = k === 'cameras' && onMics ? 'done' : k === 'mics' && !onMics ? 'wait' : 'run';
-    else if (it.status === 'approve' && ph === 'plan') st = 'need';
+    else if ((it.status === 'approve' && ph === 'plan') || (it.status === 'pick' && ph === 'videos')) st = 'need';
     else if (it.status === 'planning' && ph === 'plan') st = 'run';
     else if (it.status === 'failed' && it.phase === ph) st = 'fail';
     return { k, label, st };
@@ -54,6 +54,7 @@ function ctsPill(it, cur, buildAll, pct, stage) {
   }
   if (it.status === 'planning') return ['Planning', 'run'];
   if (it.status === 'approve') return ['Needs your OK', 'need'];
+  if (it.status === 'pick') return ['Pick videos', 'need'];
   if (it.status === 'failed') return ['Stopped', 'fail'];
   if (it.status === 'ready' && it.built && it.built.ok) return [it.syncOnly ? 'Ready to cut' : 'Ready to review', 'done'];
   if (it.status === 'ready' && it.built) return ['Build failed', 'fail'];
@@ -67,6 +68,10 @@ function ctsDetail(it) {
   const r = it.result || {};
   if (it.status === 'failed' && it.error) return it.error;
   if (it.status === 'approve') return it.error || 'Plan needs your OK';
+  if (it.status === 'pick') {
+    const n = (it.more.found || []).filter((v) => v.pick).length;
+    return n ? `${n} new or changed video${n === 1 ? '' : 's'}` : 'No new videos';
+  }
   if (it.built && it.built.ok) {
     if (it.syncOnly) return `${it.built.multicam || it.label} · ${it.built.timeline || ''}`;
     const c = it.built.check;
@@ -199,7 +204,7 @@ function ctsPrepPhase(headless, steps) {
 
 /** The run still has this one (a planned / stopped shoot is free while others run). */
 function ctsHeld(it, headless) {
-  return Boolean(headless && headless.running) && !it.finishedAt && !['ready', 'approve', 'failed', 'stopped'].includes(it.status);
+  return Boolean(headless && headless.running) && !it.finishedAt && !['ready', 'approve', 'pick', 'failed', 'stopped'].includes(it.status);
 }
 
 /** It stopped part way (or hasn't run): Continue keeps every finished step. */
@@ -231,7 +236,7 @@ function ctsActions(it, { headless, buildAll, project, busy, act }) {
     it.status === 'running' && { label: 'Stop the run', run: () => act.stop() },
     free && ctsCanResume(it) && { label: 'Continue', disabled: busy && !(headless && headless.running), run: () => act.resume(it) },
     free && !it.built && { label: 'Start over', disabled: busy && !(headless && headless.running), run: () => act.startOver(it) },
-    free && !it.syncOnly && { label: 'Step by step', disabled: busy || Boolean(buildAll) || !here, title: elsewhere, run: () => act.stepByStep(it) },
+    free && !it.syncOnly && !(it.more && it.more.scan) && { label: 'Step by step', disabled: busy || Boolean(buildAll) || !here, title: elsewhere, run: () => act.stepByStep(it) },
     '-',
     { label: 'Open footage folder', run: () => act.openFolder(it.folder) },
     it.runDir && { label: 'Open run folder', run: () => act.openFolder(it.runDir) },
@@ -394,6 +399,7 @@ function CtsIconButton({ icon, label, onClick, disabled, primary, small, active,
 function CtNewShoot({ project, runFolder, runFolderFound = true, onChooseRunFolder, onAdd, onBack, onMulticam, error: addError }) {
   const api = window.cutThroughAPI;
   const [folder, setFolder] = React.useState('');
+  const folderRef = React.useRef('');
   const [scan, setScan] = React.useState(null);
   const [probe, setProbe] = React.useState(null);           // the mixer takes: solo / conversation (null = checking)
   const [probing, setProbing] = React.useState(false);
@@ -401,6 +407,7 @@ function CtNewShoot({ project, runFolder, runFolderFound = true, onChooseRunFold
   const [label, setLabel] = React.useState('');
   const [ltc, setLtc] = React.useState(7);
   const [speakers, setSpeakers] = React.useState(CTS_SPEAKERS.map(([t, c]) => ({ track: t, cam: c })));
+  const [atemLost, setAtemLost] = React.useState(null);        // camera recordings with no ATEM recording
   const [auto, setAuto] = React.useState(CTS_SPEAKERS);      // what Prep would choose by itself
   const [speakersOpen, setSpeakersOpen] = React.useState(false);
   const [moreOpen, setMoreOpen] = React.useState(false);
@@ -424,6 +431,7 @@ function CtNewShoot({ project, runFolder, runFolderFound = true, onChooseRunFold
     const r = await window.dialogAPI.pickFolder();
     if (!r || r.canceled) return;
     setFolder(r.folderPath);
+    folderRef.current = r.folderPath;
     setNoMixer('');
     setLabel(toLabel(r.folderPath.split(/[\\/]/).filter(Boolean).pop() || ''));
     setProbe(null);
@@ -437,6 +445,8 @@ function CtNewShoot({ project, runFolder, runFolderFound = true, onChooseRunFold
     setMake((m) => (!shoot && list.length ? 'webinar' : m === 'webinar' ? 'full' : m));
     if (res.data.channels.length && !res.data.channels.includes(7)) setLtc(res.data.channels[res.data.channels.length - 1]);
     setStart(res.data.copying ? 'ingest' : 'now');
+    setAtemLost(null);
+    api.checkAtem(r.folderPath).then((g) => { if (g.ok && folderRef.current === r.folderPath) setAtemLost(g.data); });
     if (res.data.takes && api.probeAudio) {
       setProbing(true);
       const p = await api.probeAudio(r.folderPath);
@@ -474,6 +484,7 @@ function CtNewShoot({ project, runFolder, runFolderFound = true, onChooseRunFold
       cams.includes(n) ? 'Card' : 'ATEM only', cams.includes(n) ? 'ok' : 'info']),
     ['Slate', scan.cameras[6] || atem.includes(6) ? 'ATEM Camera 6' : 'No Camera 6 · LPOS slate log only', scan.cameras[6] || atem.includes(6) ? 'Found' : 'Missing',
       scan.cameras[6] || atem.includes(6) ? 'ok' : 'warn'],
+    ...(atemLost ? [['ATEM', `No recording for ${atemLost.n} of the cameras' (${atemLost.minutes} min) · second folder?`, 'Check', 'warn']] : []),
     ['Mixer', mixerLine, scan.takes ? 'Found' : 'None', scan.takes ? 'ok' : 'warn'],
     ...(scan.leftOut || []).map((d) => [d, 'A separate shoot', 'Left out', 'info']),
     ...(scan.copying ? [['Copying', `${scan.copying} file${scan.copying === 1 ? '' : 's'} still copying`, 'Wait', 'warn']] : [])
@@ -742,7 +753,33 @@ function ctsStageDetail(it, k, buildAll) {
 
 const CTS_STATE_WORD = { done: 'Done', run: 'Working', need: 'Needs you', fail: 'Stopped', wait: 'Not yet' };
 
-function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack, onRun, onStartOver, onStop, onApprove, onBuild, onChooseRunFolder, onStepByStep, onLoadVideos, onRedo, onFinish, onRemove }) {
+/** Add new footage: the videos found with it, next to what's built. The ones it touches start ticked. */
+function CtsPick({ rows, disabled, onPick }) {
+  const [on, setOn] = React.useState(rows.filter((v) => v.pick).map((v) => v.name));
+  return (
+    <section className="panel cts-section">
+      <div className="cts-review-head">
+        <h3 className="cts-h cts-grow">Videos</h3>
+        <button type="button" className="btn small" disabled={disabled || !on.length} onClick={() => onPick(on)}>Cut{on.length ? ` ${on.length}` : ''}</button>
+      </div>
+      <div className="cts-vlist">
+        {rows.map((v) => (
+          <div key={v.name} className={`cts-vrow${v.state === 'built' || v.state === 'out' ? ' is-out' : ''}`}>
+            <label className={`cts-vname cts-pick${v.code ? ' cts-vcode' : ''}`}>
+              <input type="checkbox" checked={on.includes(v.name)}
+                onChange={(e) => setOn(e.target.checked ? [...on, v.name] : on.filter((n) => n !== v.name))} />{v.name}
+            </label>
+            <span className="dim">{v.was && v.was !== v.name ? `Was in ${v.was}` : ''}</span>
+            <span className="dim">{ctDuration(v.minutes * 60000)}</span>
+            <span className={v.state === 'new' ? 'cts-ok' : 'dim'}>{{ built: 'Built', out: 'Left out', changed: 'Changed', new: 'New' }[v.state]}</span>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack, onRun, onStartOver, onStop, onApprove, onBuild, onChooseRunFolder, onStepByStep, onLoadVideos, onRedo, onMore, onPick, onFinish, onRemove }) {
   const [redo, setRedo] = React.useState(null);              // the videos picked to redo, by name (null = not picking)
   const running = Boolean(headless && headless.running);
   const cur = headless && headless.current;
@@ -765,7 +802,12 @@ function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack
       <button type="button" className="btn small" disabled={!redo.length || (busy && !running)}
         onClick={() => { onRedo(redo); setRedo(null); }}>Redo{redo.length ? ` ${redo.length}` : ''}</button>
     </>
-  ) : it.webinar ? null : <button type="button" className="btn small ghost" onClick={() => setRedo([])}>Redo videos</button>;
+  ) : it.webinar ? null : (
+    <>
+      {built && !it.redo && <button type="button" className="btn small ghost" disabled={busy && !running} onClick={onMore}>Add new footage</button>}
+      <button type="button" className="btn small ghost" onClick={() => setRedo([])}>Redo videos</button>
+    </>
+  );
   const redoName = (v, cls = '') => (redo ? (
     <label className={`cts-vname cts-pick${cls}`}>
       <input type="checkbox" checked={redo.includes(v.name)}
@@ -781,7 +823,7 @@ function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack
         <span className={`cts-pill is-${tone}`}>{pill}</span>
         {held && <CtsIconButton icon="stop" label="Stop the run" onClick={onStop} />}
         {!held && !buildAll && ctsCanResume(it) && <CtsIconButton icon="play" label="Continue" disabled={busy && !running} onClick={onRun} />}
-        {!held && !buildAll && !it.syncOnly && (
+        {!held && !buildAll && !it.syncOnly && !(it.more && it.more.scan) && (
           <CtsIconButton icon="steps" label={here ? 'Step by step' : `Step by step: ${elsewhere}`} disabled={busy || !here} onClick={onStepByStep} />
         )}
         {it.status === 'approve' && r.estimate != null && (
@@ -801,7 +843,7 @@ function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack
       )}
 
       {/* Running (and the record of every step afterwards) */}
-      {(it.syncOnly || (!isReady && !built)) && (
+      {(it.syncOnly || (!isReady && !built && it.status !== 'pick')) && (
         <section className="panel cts-stages">
           {stages.map((s) => (
             <div key={s.k} className={`cts-stage is-${s.st}`}>
@@ -837,6 +879,8 @@ function CtShoot({ it, ct, headless, buildAll, project, busy, error, now, onBack
               : `${r.failed ? `${r.failed} failed · ` : ''}${r.estimate != null ? `batch · ${ctMoney(r.estimate)}` : 'batch'}`}</span></div>
         </div>
       )}
+
+      {it.status === 'pick' && <CtsPick key={it.label} rows={it.more.found || []} disabled={busy && !running} onPick={onPick} />}
 
       {notes.length > 0 && <CtsNotes notes={notes} />}
 

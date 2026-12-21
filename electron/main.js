@@ -2843,7 +2843,7 @@ app.whenReady().then(() => {
     // one shoot is done while others still run (the last one is onHeadlessEnded's)
     onShootDone: (r) => {
       if (!r.more || !Notification.isSupported()) return;
-      const title = { ready: 'Cut-through: ready to build', approve: 'Cut-through: Plan needs your OK', failed: 'Cut-through: shoot stopped' }[r.status];
+      const title = { ready: 'Cut-through: ready to build', approve: 'Cut-through: Plan needs your OK', pick: 'Cut-through: pick the new videos', failed: 'Cut-through: shoot stopped' }[r.status];
       const body = r.status === 'approve' ? `${r.label} · about $${Number(r.estimate || 0).toFixed(2)}`
         : r.status === 'failed' ? `${r.label}: ${r.error || 'failed'}` : r.label;
       const n = new Notification({ title, body });
@@ -2854,8 +2854,10 @@ app.whenReady().then(() => {
       if (!Notification.isSupported()) return;
       const ok = (r.approve || []).map((a) => `${a.label} · about $${Number(a.estimate || 0).toFixed(2)}`);
       const body = ok.length ? `Plan needs your OK: ${ok.join('; ')}`
+        : (r.pick || []).length ? r.pick.join('; ')
         : `${r.ready} of ${r.total} shoot(s) ready${r.failed ? ` · ${r.failed} failed` : ''}`;
       const title = ok.length ? 'Cut-through: Plan needs your OK'
+        : (r.pick || []).length ? 'Cut-through: pick the new videos'
         : r.ready ? 'Cut-through background run: ready to Build' : 'Cut-through background run stopped';
       const n = new Notification({ title, body });
       n.on('click', () => { if (win) { win.show(); win.focus(); } });
@@ -3903,6 +3905,9 @@ app.whenReady().then(() => {
   ipcMain.handle('cut-through:headless-remove', ctCall((a) => cutThrough.headlessRemove(a)));
   ipcMain.handle('cut-through:headless-finish', ctCall((a) => cutThrough.headlessFinish(a)));
   ipcMain.handle('cut-through:headless-redo', ctCall((a) => cutThrough.headlessRedo(a)));
+  ipcMain.handle('cut-through:headless-more', ctCall((a) => cutThrough.headlessMore(a)));
+  ipcMain.handle('cut-through:headless-pick', ctCall((a) => cutThrough.headlessPick(a)));
+  ipcMain.handle('cut-through:check-atem', ctCall((a) => cutThrough.checkAtem(a)));
   ipcMain.handle('cut-through:headless-move', ctCall((a) => cutThrough.headlessMove(a)));
   ipcMain.handle('cut-through:headless-run', ctCall((a) => cutThrough.headlessRun(a)));
   ipcMain.handle('cut-through:probe-audio', ctCall((a) => cutThrough.probeAudio(a)));

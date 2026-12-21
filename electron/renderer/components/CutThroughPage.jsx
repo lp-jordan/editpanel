@@ -1452,6 +1452,17 @@ function CutThroughPage({ connected }) {
               setShootLabel(res.data.made);
               if (!headless.running) await call('overnight', () => api.headlessRun(res.data.made));
             }}
+            onMore={async () => {
+              const res = await call('overnight', () => api.headlessMore({ label: shootIt.label, project: shootIt.project }));
+              if (!res || res.ok === false) return;
+              setShootLabel(res.data.made);
+              if (!headless.running) await call('overnight', () => api.headlessRun(res.data.made));
+            }}
+            onPick={async (videos) => {
+              const res = await call('overnight', () => api.headlessPick({ label: shootIt.label, project: shootIt.project, videos }));
+              if (!res || res.ok === false) return;
+              if (!headless.running) await call('overnight', () => api.headlessRun(shootIt.label));
+            }}
             onFinish={async () => { await shootAct.finish(shootIt, !shootIt.finishedAt); setView('shoots'); }}
             onRemove={async () => { await shootAct.remove(shootIt); setView('shoots'); }} />
         ) : (

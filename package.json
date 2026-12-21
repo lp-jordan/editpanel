@@ -1,6 +1,6 @@
 {
   "name": "editpanel",
-  "version": "1.2.280",
+  "version": "1.2.281",
   "description": "EditPanel — DaVinci Resolve companion app for the LPOS ecosystem",
   "author": "LeaderPass <tools@leaderpass.com>",
   "main": "electron/main.js",
@@ -21,6 +21,7 @@
     "test:webinar": "node scripts/test-webinar.js",
     "test:sync-only": "node scripts/test-sync-only.js && python3 scripts/test_sync_only.py",
     "test:redo": "node scripts/test-redo.js",
+    "test:more-footage": "node scripts/test-more-footage.js && python3 scripts/test_more_footage.py",
     "test:marker-visibility": "python3 scripts/test_marker_visibility.py && node scripts/test-marker-visibility.js",
     "test:delete-original": "python3 scripts/test_delete_original.py",
     "test:project-bins": "python3 scripts/test_project_bins.py",

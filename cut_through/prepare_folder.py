@@ -56,7 +56,8 @@ Settings (globals, or key=value on the command line):
            (no people, no close-ups, no punch-in, cameras keep their numbers), and is written to
            OUT_DIR/MICS as a copy with the real timecode in its header (stamp_mics.py), so Build can put it
            inside the multicam. No mixer sound is fine: the cameras are still synced. 0 = off (default).
-  REDO     a redo_<LABEL>.json (EditPanel's Redo): only these videos of an earlier run of this folder. Its clips
+  REDO     a redo_<LABEL>.json (EditPanel's Redo): only these videos of an earlier run of this folder ("scan": true =
+           all of the folder, cameras only, to find its videos again: EditPanel's Add new footage). Its clips
            stay exactly where that run put them (both multicams use the same media pool clips), files added to
            the folder since are placed as usual, and everything outside the videos is left out.
   NO_MIXER  camera = with no mixer audio and no sound on the ATEM's recording, use a camera's own sound (the rare
@@ -314,22 +315,80 @@ def clip_key(path: str) -> str:
     return "/".join(re.split(r"[\\/]", str(path))[-2:]).lower()
 
 
+ATEM_MISS_SEC = 300       # a recording shorter than this without the ATEM is a test or an overrun
+ATEM_SAME_SEC = 6         # the ATEM and the cameras start and stop together: the same recording is the same length
+
+
+def atem_missing(cards: List[tuple], atem: List[tuple]) -> Optional[dict]:
+    """Camera recordings the ATEM has no recording of: its "<Session> 2" folder wasn't copied in. By length, as the
+    cameras' clocks are often hours off the ATEM's. cards, atem = (camera or input, seconds) → {n, minutes} or None.
+    As atemMissing in cut_through_headless.js."""
+    by = lambda rows: {n: sorted((s for k, s in rows if k == n), reverse=True) for n in sorted({k for k, _ in rows})}
+    inputs = by(atem)
+    if not inputs:
+        return None
+    recs = max(inputs.values(), key=len)
+    best = None
+    for secs in by(cards).values():
+        left, held, missing = list(recs), 0.0, []
+        for s in secs:
+            m = min(left, key=lambda r: abs(r - s), default=None)
+            if m is not None and abs(m - s) <= ATEM_SAME_SEC:
+                left.remove(m)
+                held += s
+            elif s >= ATEM_MISS_SEC:
+                missing.append(s)
+        rank = (int(held // 60), -len(missing), sum(missing))
+        if held >= ATEM_MISS_SEC and (best is None or rank > best[0]):
+            best = (rank, missing)                      # the camera that follows the ATEM best says what's missing
+    return {"n": len(best[1]), "minutes": round(sum(best[1]) / 60)} if best and best[1] else None
+
+
 class Redo:
     """The earlier run's day file and the videos to do again, on that run's clock."""
 
-    def __init__(self, data: dict, names_fps: float):
+    def __init__(self, data: dict, names_fps: float, folder: str = ""):
         self.day = data["day"]
+        self.folder = folder
+        self.scan = bool(data.get("scan"))              # Add new footage: the whole folder on that run's clock, to find its videos
         self.fd = Fraction(*self.day["frame_sec"])
         self.origin = _c.tc_to_frames(self.day["start_tc"], names_fps)
         self.atem_offset = (self.day.get("picture_check") or {}).get("atem_offset") or 0
-        self.videos = [{**v, "from": self.origin + v["from"], "to": self.origin + v["to"]} for v in data["videos"]]
-        self.known: Dict[str, dict] = {}
+        self.videos = [{**v, "from": self.origin + v["from"], "to": self.origin + v["to"]} for v in data.get("videos") or []]
+        self.known: Dict[str, List[tuple]] = {}         # clip_key → [(its path in the shoot folder then, where it was)]
         for c in self.day["picture_clips"]:
             if c.get("punch"):
                 continue
-            self.known[clip_key(c["path"])] = {"in_f": _c.tc_to_frames(c["start_tc"], names_fps), "tc_fixed": bool(c.get("file_tc")),
+            self.known.setdefault(clip_key(c["path"]), []).append((self.rel_then(c["path"]), {"in_f": _c.tc_to_frames(c["start_tc"], names_fps), "tc_fixed": bool(c.get("file_tc")),
                                                "cam": c.get("card_cam") or _c.cam_no(c["angle"]),
-                                               "frames": int(round((c["to_sec"] - c["from_sec"]) / float(self.fd)))}
+                                               "frames": int(round((c["to_sec"] - c["from_sec"]) / float(self.fd)))}))
+        # what the first run saw and didn't use (the ATEM's copies of the cards): not new footage either
+        self.aside = None if self.day.get("atem") is None else {}
+        for a in self.day.get("atem") or []:
+            self.aside.setdefault(clip_key(a["path"]), []).append((self.rel_then(a["path"]), {}))
+
+    def rel_then(self, path: str) -> Optional[str]:
+        """The clip's path inside the shoot folder when the first run read it (its day file may be from the PC)."""
+        p, root = (re.sub(r"[\\/]+", "/", str(x or "")).rstrip("/") for x in (path, self.day.get("folder")))
+        return p[len(root) + 1:] if root and p.lower().startswith(root.lower() + "/") else None
+
+    def same(self, table: Dict[str, List[tuple]], path: str) -> Optional[dict]:
+        """This clip's entry in `table`. The ATEM's second folder ("<Session> 2") repeats the first one's names
+        ("CAM 6/<Session> CAM 6 01.mp4"), so the place in the shoot folder decides; a clip that was moved is
+        known by its folder and name, as long as the one it could be isn't still where it was."""
+        rel = re.sub(r"[\\/]+", "/", os.path.relpath(path, self.folder)) if self.folder else None
+        rows = table.get(clip_key(path)) or []
+        for then, k in rows:
+            if then is not None and rel is not None and then.lower() == rel.lower():
+                return k
+        for then, k in rows:
+            if then is None or rel is None or not os.path.exists(os.path.join(self.folder, *then.split("/"))):
+                return k
+        return None
+
+    def is_new(self, c: dict) -> bool:
+        """A clip the first run never saw."""
+        return not c.get("known") and self.aside is not None and self.same(self.aside, c["path"]) is None
 
     def used(self, rel: str) -> bool:
         """Was this clip (path in the shoot folder) in the first run?"""
@@ -338,16 +397,16 @@ class Redo:
 
     def covers(self, a: float, b: float) -> bool:
         need = REDO_MIN_SEC / float(self.fd)
-        return any(min(b, v["to"]) - max(a, v["from"]) >= min(need, (v["to"] - v["from"]) / 2) for v in self.videos)
+        return self.scan or any(min(b, v["to"]) - max(a, v["from"]) >= min(need, (v["to"] - v["from"]) / 2) for v in self.videos)
 
     def maybe(self, c: dict) -> bool:
         """Before anything is read: False for a clip the earlier run placed somewhere else."""
-        k = self.known.get(clip_key(c["path"]))
+        k = self.same(self.known, c["path"])
         return k is None or self.covers(k["in_f"], k["in_f"] + k["frames"])
 
     def seed(self, clips: List[dict]) -> None:
         for c in clips:
-            k = self.known.get(clip_key(c["path"]))
+            k = self.same(self.known, c["path"])
             if k:
                 c["known"] = k
                 if not c["atem"]:
@@ -360,6 +419,8 @@ class Redo:
             return None
         if "still" not in pc and {a["cam"] for a in atem} & {2, 3, 4} - {c["cam"] for c in cards}:
             return None                                 # before 1.2.268: a camera the ATEM has may have been left out
+        if not self.scan and any(self.is_new(a) and a["cam"] in (1, 2, 3, 4) and a["cam"] not in {c["cam"] for c in cards} for a in atem):
+            return None                                 # a late ATEM recording of a camera with no card: is there a picture?
         seen: Dict[str, int] = {}                       # folder → the ATEM input it is
         for p, m in (pc.get("cards") or {}).items():
             seen.setdefault(clip_key(p).split("/")[0], m["input"])
@@ -370,12 +431,16 @@ class Redo:
                 "inputs_ok": all(seen.get(clip_key(c["path"]).split("/")[0]) == c["cam"] for c in cards), "kept": True}
 
     def settle(self, clips: List[dict], offset: Optional[int]) -> None:
-        """After the picture check: the earlier run's clips back exactly where it had them, the rest on its clock."""
+        """After the picture check: the earlier run's clips back exactly where it had them, the rest on its clock.
+        A new clip moves as the cards both runs have do: the ATEM's own offset isn't one number for the shoot, its
+        clock can slip between recordings (Lee Jenkins 2026-12-18: 63 frames before its second folder)."""
+        d_cards = sorted(c["known"]["in_f"] - c["in_f"] for c in clips if c.get("known") and not c["atem"])
         for c in clips:
             if c.get("known"):
                 c.update(in_f=c["known"]["in_f"], tc_fixed=c["known"]["tc_fixed"])
             else:
-                d = self.atem_offset - offset if offset is not None else self.atem_offset if c["atem"] else 0
+                d = (self.atem_offset if c["atem"] else 0) if offset is None else (
+                    d_cards[len(d_cards) // 2] if d_cards else self.atem_offset - offset)
                 if d:
                     c.update(in_f=c["in_f"] + d, tc_fixed=True)
 
@@ -745,7 +810,9 @@ def build_day(st: Dict[str, str]) -> dict:
     redo = None
     if st.get("REDO"):
         data = json.load(open(st["REDO"], encoding="utf-8"))
-        redo = Redo(data, data["day"]["frame_sec"][1] / data["day"]["frame_sec"][0])
+        redo = Redo(data, data["day"]["frame_sec"][1] / data["day"]["frame_sec"][0], folder)
+        if redo.scan:
+            st = {**st, "PUNCH": "0", "WHO_CHECK": "0"}
 
     phase("Reading the camera clips")
     notes: List[str] = []
@@ -760,6 +827,7 @@ def build_day(st: Dict[str, str]) -> dict:
         notes += [f"{d}: its own cameras and audio, so a separate shoot: left out" for d in own]
     if redo:
         found = [c for c in found if redo.maybe(c)]
+        takes = [] if redo.scan else takes              # the videos come from the pictures and the slate
     left_out = sorted({c["cam"] for c in found if c["cam"] not in CAMERAS})
     probed = []
     for i, c in enumerate(found, 1):
@@ -819,8 +887,16 @@ def build_day(st: Dict[str, str]) -> dict:
         if not any(c["cam"] != 6 for c in clips):
             raise RuntimeError("No camera clip in the folder covers these videos any more")
         new = [c["name"] for c in clips if not c.get("known")]
+        added = [c for c in probed if redo.is_new(c)]
+        if redo.scan and not added:
+            raise RuntimeError("No new camera or ATEM footage in the folder since the first run (new mixer audio only: use Redo videos)")
         if new:
             notes.append(f"New since the first run: {', '.join(new)}")
+    elif cards and atem:
+        lost = atem_missing(*([(c["cam"], c["frames"] * float(fd)) for c in cs] for cs in (cards, atem)))
+        if lost:
+            notes.append(f"{lost['n']} camera recording{'s' if lost['n'] > 1 else ''} ({lost['minutes']} min) with no ATEM recording: "
+                         "is a second ATEM folder missing?")
     origin0 = min(c["in_f"] for c in clips)
     end0 = max(c["in_f"] + c["frames"] for c in clips)
 
@@ -1035,7 +1111,7 @@ def build_day(st: Dict[str, str]) -> dict:
     if heard:
         notes.append(f"No timecode on mixer take{'s' if len(heard) > 1 else ''} {', '.join(heard)}: placed by sound in the ATEM's recording")
     camera_ok = (st.get("NO_MIXER") or "").strip().lower() == "camera"
-    sound = None if sync or any(r[3] for r in readings) else pick_sound(
+    sound = None if sync or (redo and redo.scan) or any(r[3] for r in readings) else pick_sound(
         clips, ffmpeg, fd, notes, bool(cards), no_mixer_why(takes, mixer), camera_ok)
     origin = min(c["in_f"] for c in clips)
 
@@ -1149,6 +1225,11 @@ def build_day(st: Dict[str, str]) -> dict:
     # the day's audio, as prepare_multicam.pick_audio: mic WAVs, else Camera 1's own sound
     day["camera_audio_angles"] = sorted({c["angle"] for c in cams}, key=lambda a: (len(a), a))
     day["audio_source"], day["wav_mics"] = "wav", len(mics)
+    if redo and redo.scan:
+        day.pop("camera_audio")
+        day["scan"], day["mics"], day["wav_mics"] = True, [], 0
+        day["added"] = [{"name": c["name"], "from": int(c["in_f"] - origin), "to": int(c["in_f"] - origin + c["frames"])} for c in added]
+        return day
     if redo:
         end = int(round(day["length_sec"] / float(fd)))
         day["only"] = [{**v, "from": int(max(0, v["from"] - origin)), "to": int(min(end, v["to"] - origin))} for v in redo.videos]
