@@ -1304,6 +1304,23 @@ const vlib = require('../electron/workers/cut_through_videos');
     { timestamp: tc(300), code: 'B2', note: '' },                       // a code change inside a recording
     { timestamp: tc(420), code: 'ATEM', note: 'Recording started' }, { timestamp: tc(425), code: 'A1', note: 'again' }
   ];
+  {
+    // Shoemaker 2026-12-14: the cameras' timecode isn't the time of day (14 h 50 m 49 s behind the slate)
+    const tc = (t) => [t / 3600, (t / 60) % 60, t % 60].map((x) => String(Math.floor(x)).padStart(2, '0')).join(':') + ':00';
+    const recs = [[402, 1888], [2355, 3697], [4422, 6602]];
+    const odd = { fps: 24, frame_sec: [1, 24], tc_start_sec: 402, start_tc: '00:06:42:00', length_sec: 6200,
+      recordings: recs.map(([a, b]) => ({ from_sec: a - 402, to_sec: b - 402 })) };
+    const rows = (list) => list.flatMap(([a, b], k) => [{ code: `A${k + 1}`, note: '', timestamp: tc(a + 53449 - 10) },
+      { code: 'ATEM', note: 'Recording started', timestamp: tc(a + 53449) }, { code: 'ATEM', note: 'Recording stopped', timestamp: tc(b + 53449) }]);
+    const o = vlib.slateOffset(odd, rows(recs));
+    assert.ok(Math.abs(o.offsetSec + 53449) <= 1 && o.matched === 6, `odd camera clock: ${JSON.stringify(o)}`);
+    // one recording, or another shoot's pattern, is no evidence
+    assert.strictEqual(vlib.slateOffset(odd, rows(recs.slice(0, 1))).matched, 0);
+    assert.ok(vlib.slateOffset(odd, rows([[402, 1000], [2000, 2500], [5000, 7000]])).matched <= 1);
+    // a chance hit on a whole hour (a stray note) doesn't block the pattern
+    const stray = vlib.slateOffset(odd, [...rows(recs), { code: 'ATEM', note: 'Recording started', timestamp: tc(402 + 14 * 3600) }]);
+    assert.ok(Math.abs(stray.offsetSec + 53449) <= 1, `stray note: ${JSON.stringify(stray)}`);
+  }
   const off = vlib.slateOffset(day, notes);
   assert.deepStrictEqual([off.hours, off.seconds, off.matched], [-5, -2, 4], JSON.stringify(off));
   // words: one talker, a long pause at 290–296 s (where B2's split should land)

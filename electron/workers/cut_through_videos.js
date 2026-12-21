@@ -60,6 +60,32 @@ function frameOfTcSec(day, sec) {
 }
 
 /**
+ * Cameras whose timecode isn't the time of day at all (Shoemaker 2026-12-14: 14 h 50 m 49 s behind): no
+ * whole-hour shift puts the ATEM notes on the recording edges. The pattern of starts and stops still fits in one
+ * place: the shift that puts the logged start AND stop of the most recordings within a few seconds of theirs.
+ * Needs two recordings or more, and no other shift as good; else null. → { offsetSec, matched }
+ */
+const EDGE_SEC = 4;
+function anyOffset(recs, atem) {
+  const starts = atem.filter((x) => !/stop/i.test(x.text));
+  const stops = atem.filter((x) => /stop/i.test(x.text));
+  const at = (shift) => {
+    const diffs = [];
+    let whole = 0;
+    for (const [a, b] of recs) {
+      const s = starts.map((x) => a - x.t - shift).filter((d) => Math.abs(d) <= EDGE_SEC);
+      const e = stops.map((x) => b - x.t - shift).filter((d) => Math.abs(d) <= EDGE_SEC);
+      if (s.length && e.length) { whole += 1; diffs.push(...s, ...e); }
+    }
+    return { shift, whole, diffs };
+  };
+  const tries = recs.flatMap(([a]) => starts.map((x) => at(a - x.t)));
+  const best = tries.reduce((m, t) => (!m || t.whole > m.whole || (t.whole === m.whole && t.diffs.length > m.diffs.length) ? t : m), null);
+  if (!best || best.whole < 2 || tries.some((t) => t.whole === best.whole && Math.abs(t.shift - best.shift) > 2 * EDGE_SEC)) return null;
+  return { offsetSec: Math.round((best.shift + median(best.diffs)) * 10) / 10, matched: best.diffs.length };
+}
+
+/**
  * The slate's clock vs the multicam's timecode. The LPOS server may run on another time zone and
  * its clock sits a couple of seconds off the cameras', so: whole hours = the shift that puts the
  * most J-codes inside a recording; seconds = the median distance from an "ATEM" note to the
@@ -85,6 +111,13 @@ function slateOffset(day, notes) {
     if (near !== undefined) diffs.push(near);
   }
   const seconds = diffs.length ? Math.round(median(diffs) * 10) / 10 : 0;
+  // a chance hit or two on a whole hour doesn't beat a pattern that fits more of the notes
+  const any = anyOffset(recs, atem);
+  if (any && any.matched > diffs.length && Math.abs(any.offsetSec - best.hours * 3600 - seconds) > 30) {
+    const hours = Math.trunc(any.offsetSec / 3600) || 0;
+    return { offsetSec: any.offsetSec, hours, seconds: Math.round((any.offsetSec - hours * 3600) * 10) / 10, matched: any.matched,
+      codesInside: codes.filter((t) => inside(wrap(t + any.offsetSec))).length + atem.filter((x) => inside(wrap(x.t + any.offsetSec))).length };
+  }
   return { offsetSec: best.hours * 3600 + seconds, hours: best.hours, seconds, matched: diffs.length, codesInside: Math.max(0, best.hits) };
 }
 
